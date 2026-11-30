@@ -15,7 +15,7 @@ pip install warp-optix
 ```
 
 GPU execution requires a compatible NVIDIA GPU and driver; no CUDA Toolkit or
-OptiX SDK is needed. Wheels support Python 3.12 on Linux x86-64 and Windows x64.
+OptiX SDK is needed. Wheels support Python 3.12 on Linux x86-64, Linux aarch64 and Windows x64.
 Source builds require Python 3.12 and a C++17 compiler. See the
 [installation guide](https://github.com/NVIDIA/warp-optix/blob/main/README.md#installation)
 for source and development setup.

@@ -17,7 +17,7 @@ pip install warp-optix
 pip install "warp-optix[pathtracing,ui,usd]"   # adds the path tracer, viewer, and USD loading
 ```
 
-Wheels are available for Python 3.12 on Linux x86-64 and Windows x64 and require only an NVIDIA
+Wheels are available for Python 3.12 on Linux x86-64, Linux aarch64 and Windows x64 and require only an NVIDIA
 driver. Neither the CUDA Toolkit nor the OptiX SDK is needed: PyOptiX 9.1.2 is installed as a
 dependency, and the wheel includes the OptiX 9.1.0 headers that kernels compile against.
 
