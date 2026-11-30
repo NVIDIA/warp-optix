@@ -1,6 +1,6 @@
 # Maintaining the PyOptiX dependency
 
-`pyproject.toml` pins `pyoptix==9.1.1`, which wraps OptiX SDK 9.1.0 and
+`pyproject.toml` pins `pyoptix==9.1.2`, which wraps OptiX SDK 9.1.0 and
 publishes manylinux_2_28 and Windows wheels built with pybind11 3.x. PyOptiX owns the standard native types,
 contexts, geometry, pipelines, launches, and denoisers. The warp-optix
 extension supplies supplemental bindings.
@@ -23,7 +23,7 @@ import check catches dependency binaries built with different headers.
 `src/extension.cpp` registers only additional cooperative-vector types
 and operations. `_src/backend.py` composes these with the dependency without
 modifying the `optix` module: importing this package leaves PyOptiX's module
-and types exactly as they were. Upstream 9.1.1 gaps are handled locally:
+and types exactly as they were. Upstream 9.1.2 gaps are handled locally:
 `native.moduleCreate`/`native.builtinISModuleGet` forward the module compile
 metadata that upstream `ModuleCompileOptions.sync()` drops, the pipeline sets
 `ProgramGroupDesc.callablesModuleCC` after construction, the OptiX denoiser

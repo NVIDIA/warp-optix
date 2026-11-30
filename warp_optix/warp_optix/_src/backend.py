@@ -32,8 +32,8 @@ def _get_optix_include_dir():
 
 
 def _load_backend():
-    if version("pyoptix") != "9.1.1":
-        raise ImportError("warp-optix requires pyoptix==9.1.1; reinstall its dependencies")
+    if version("pyoptix") != "9.1.2":
+        raise ImportError("warp-optix requires pyoptix==9.1.2; reinstall its dependencies")
     upstream = import_module("optix")
     upstream_sdk = tuple(upstream.version())
     extension_sdk = tuple(_extensions.optix_version())
@@ -47,7 +47,7 @@ def _load_backend():
         )
     _extensions.validate_pyoptix_bindings(upstream)
 
-    # PyOptiX 9.1.1 ignores module compile metadata. Repair it in these
+    # PyOptiX 9.1.2 ignores module compile metadata. Repair it in these
     # wrappers instead of patching the shared `optix` module.
     def module_create(context, moduleCompileOptions, pipelineCompileOptions, *args):
         _extensions.sync_module_options(moduleCompileOptions)

@@ -192,13 +192,13 @@ template <typename T> void require_upstream_type(py::handle cls) {
     const auto* registered = py::detail::get_type_info(typeid(T), false);
     const auto* actual = py::detail::get_type_info(reinterpret_cast<PyTypeObject*>(cls.ptr()));
     if (!registered || registered != actual || registered->type_size != sizeof(T)) {
-        throw py::import_error("warp-optix requires ABI-compatible pyoptix 9.1.1 bindings. "
+        throw py::import_error("warp-optix requires ABI-compatible pyoptix 9.1.2 bindings. "
                                "Rebuild pyoptix and warp-optix using the same pybind11 major version and C++ ABI.");
     }
 }
 
 void sync_module_options(pyoptix::ModuleCompileOptions& options) {
-    // Upstream 9.1.1's sync() returns before forwarding this metadata.
+    // Upstream 9.1.2's sync() returns before forwarding this metadata.
     options.boundValues.clear();
     options.boundValues.reserve(options.pyboundValues.size());
     for (auto& value : options.pyboundValues) {
@@ -242,7 +242,7 @@ void validate_pyoptix_bindings(py::module_ upstream) {
                                                                py::arg("pipelineLaunchParamsVariableName") = "probe");
     const auto& options = probe.cast<const pyoptix::PipelineCompileOptions&>();
     if (options.pipelineLaunchParamsVariableName != "probe" || options.options.numPayloadValues != 5) {
-        throw py::import_error("warp-optix requires the pyoptix 9.1.1 PipelineCompileOptions layout.");
+        throw py::import_error("warp-optix requires the pyoptix 9.1.2 PipelineCompileOptions layout.");
     }
 }
 
@@ -270,7 +270,7 @@ PYBIND11_MODULE(_ext, m) {
           py::arg("inputLayers"), py::arg("inputNetworks"), py::arg("outputLayers"), py::arg("outputNetworks"),
           py::arg("inputNetworkStrideInBytes") = 0u, py::arg("outputNetworkStrideInBytes") = 0u,
           py::arg("numNetworks") = 1u);
-    // PyOptiX 9.1.1 does not bind these temporal-denoiser fields.
+    // PyOptiX 9.1.2 does not bind these temporal-denoiser fields.
     m.def("set_internal_guide_layers",
           [](OptixDenoiserGuideLayer& guides, const OptixImage2D& previousOutput, const OptixImage2D& output) {
               guides.previousOutputInternalGuideLayer = previousOutput;

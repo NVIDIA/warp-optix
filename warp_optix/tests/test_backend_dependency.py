@@ -81,7 +81,7 @@ def test_native_validator_rejects_other_abi_and_sdk():
     other_abi = ModuleType("incompatible_optix")
     other_abi.__dict__.update(optix.__dict__)
     other_abi.DeviceContext = type("DifferentContext", (), {})
-    with pytest.raises(ImportError, match="ABI-compatible pyoptix 9.1.1"):
+    with pytest.raises(ImportError, match="ABI-compatible pyoptix 9.1.2"):
         _ext.validate_pyoptix_bindings(other_abi)
     other_sdk = ModuleType("incompatible_optix")
     other_sdk.__dict__.update(optix.__dict__)
@@ -93,9 +93,9 @@ def test_native_validator_rejects_other_abi_and_sdk():
 def test_loading_rejects_other_dependency_version_and_sdk_before_validating(monkeypatch):
     backend = import_module("warp_optix._src.backend")
     monkeypatch.setattr(backend, "version", lambda name: "9.2.0")
-    with pytest.raises(ImportError, match="requires pyoptix==9.1.1"):
+    with pytest.raises(ImportError, match="requires pyoptix==9.1.2"):
         backend._load_backend()
-    monkeypatch.setattr(backend, "version", lambda name: "9.1.1")
+    monkeypatch.setattr(backend, "version", lambda name: "9.1.2")
 
     def validate(upstream):
         raise AssertionError("Bindings validated before checking SDK versions")
