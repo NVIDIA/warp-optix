@@ -708,7 +708,7 @@ def _program_group_descs(
         continuation = kind is ProgramKind.CONTINUATION_CALLABLE
         desc = native.ProgramGroupDesc(**slot("callables", "CC" if continuation else "DC", kernel, kind))
         if continuation:
-            # PyOptiX 9.1.1 ignores the callablesModuleCC constructor argument.
+            # PyOptiX 9.1.2 ignores the callablesModuleCC constructor argument.
             desc.callablesModuleCC = optix_module
         descs.append(desc)
     return descs

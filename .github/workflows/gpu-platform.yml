@@ -21,6 +21,10 @@ on:
         description: NVIDIA self-hosted GPU runner that tests the wheels
         required: true
         type: string
+      gpu-name:
+        description: GPU of the test runner, shown in the job name
+        default: RTX PRO 6000
+        type: string
       release:
         description: Test release wheels without restoring or saving caches
         default: false
@@ -72,7 +76,7 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Full suite on RTX PRO 6000
+    name: Full suite on ${{ inputs.gpu-name }}
     needs: build
     runs-on: ${{ inputs.gpu-runner }}
     timeout-minutes: 30

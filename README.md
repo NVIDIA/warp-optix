@@ -17,8 +17,8 @@ pip install warp-optix
 pip install "warp-optix[pathtracing,ui,usd]"   # adds the path tracer, viewer, and USD loading
 ```
 
-Wheels are available for Python 3.12 on Linux x86-64 and Windows x64 and require only an NVIDIA
-driver. Neither the CUDA Toolkit nor the OptiX SDK is needed: PyOptiX 9.1.1 is installed as a
+Wheels are available for Python 3.12 on Linux x86-64, Linux aarch64 and Windows x64 and require only an NVIDIA
+driver. Neither the CUDA Toolkit nor the OptiX SDK is needed: PyOptiX 9.1.2 is installed as a
 dependency, and the wheel includes the OptiX 9.1.0 headers that kernels compile against.
 
 Building from a checkout also requires a C++17 compiler:
@@ -351,7 +351,7 @@ guide](docs/pathtracing.md) covers materials, denoising, the viewer, and USD.
 
 ## 4. Native OptiX
 
-`warp_optix.native` is PyOptiX 9.1.1 with a few additions: cooperative-vector matrix conversion,
+`warp_optix.native` is PyOptiX 9.1.2 with a few additions: cooperative-vector matrix conversion,
 missing enum values, and fixes for module compile options. The OptiX context of a device is
 available through `wo.get_context`:
 

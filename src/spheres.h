@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// PyOptiX 9.1.1 binds no sphere build input, so sphere structures are sized and built here.
+// PyOptiX 9.1.2 binds no sphere build input, so sphere structures are sized and built here.
 // Included by extension.cpp: reuses its checked PyOptiX context bridge and OptiX table.
 struct SphereArray {
     uintptr_t centers = 0;

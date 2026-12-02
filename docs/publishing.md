@@ -2,7 +2,7 @@
 
 Releases use GitHub Actions Trusted Publishing. Maintainers do not share a
 PyPI token. Each release publishes CPython 3.12 wheels for Linux x86-64
-(`manylinux_2_28`) and Windows x64, plus a source distribution. Package
+and aarch64 (`manylinux_2_28`) and Windows x64, plus a source distribution. Package
 metadata requires Python 3.12 (`>=3.12,<3.13`); broaden it when additional
 Python versions ship. PyOptiX remains a separate dependency installed from its
 own PyPI wheels.
@@ -88,7 +88,7 @@ Use an unused version for the next release, for example 0.2.1 or 0.2.1a1.
    Substitute the actual version in both commands. Pushing the tag starts release
    automation; it is not a test run.
 4. Open https://github.com/NVIDIA/warp-optix/actions/workflows/release.yml.
-   Open the new run. Wait for the Linux and Windows builds, GPU tests, and
+   Open the new run. Wait for the Linux x86-64, Linux aarch64 and Windows builds, GPU tests, and
    metadata validation.
 5. When **Publish to PyPI** waits for approval, click **Review deployments**,
    select `pypi`, and click **Approve and deploy**. This authorizes the public upload.
@@ -110,5 +110,5 @@ Use an unused version for the next release, for example 0.2.1 or 0.2.1a1.
   output. Investigate the build, artifact, and GPU runner before starting a new release.
 - File already exists: the version/file was already uploaded. Published wheels
   cannot be replaced; prepare a new version for changed package contents.
-- Waiting for a GPU runner: the Linux and Windows suites use the existing NVIDIA
-  runner pools; publishing waits for both to complete.
+- Waiting for a GPU runner: the Linux x86-64, Linux aarch64 (L4) and Windows
+  suites use the NVIDIA GPU runner pools; publishing waits for all three to complete.
