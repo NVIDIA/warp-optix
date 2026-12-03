@@ -61,25 +61,13 @@ constructors and uses that device's implicit OptiX context.
 ## DLSS Ray Reconstruction
 
 DLSS Ray Reconstruction (RR) denoises and, in its upscaling quality modes,
-reconstructs a lower-resolution render at the output resolution. warp-optix uses
-the RR runtime that ships with the NVIDIA driver since R620
-(`ngx-builtins/nvngx_dlssd`), the same way Blender Cycles does: it compiles the
-NGX SDK in header-only mode (`NVSDK_NGX_HEADER_ONLY`), links no NVIDIA library,
-and distributes no DLSS binary.
-
-Published wheels include DLSS support. Header-only mode compiles portions of
-the proprietary DLSS SDK, the NGX runtime loader (`nvsdk_ngx_loader.h`) and the
-SDK's declarations and parameter names, into a separate extension module,
-`warp_optix/_dlss`; the rest of warp-optix contains no part of the SDK. When
-building from source, the SDK headers and license (8 files, pinned commit,
-SHA-256 verified) are fetched into the git-ignored `third_party/` and never
-committed:
-
-```bash
-pip install .
-# DLSS_ROOT=/path/to/DLSS-SDK uses a local SDK instead of downloading headers.
-# WARP_OPTIX_ENABLE_DLSS=OFF pip install . builds without _dlss.
-```
+reconstructs a lower-resolution render at the output resolution. It requires an
+NVIDIA RTX GPU and driver R620 or newer, which ships the RR runtime;
+warp-optix distributes no DLSS binary. Published wheels include DLSS support in
+the extension module `warp_optix/_dlss` (see [DLSS licensing](#dlss-licensing)).
+Source builds fetch the pinned, SHA-256-verified SDK headers into the
+git-ignored `third_party/`; set `DLSS_ROOT` to use a local SDK, or
+`WARP_OPTIX_ENABLE_DLSS=OFF` to build without `_dlss`.
 
 ```python
 from warp_optix.pathtracing import PathTracer, dlss_rr_requirements
@@ -296,8 +284,8 @@ Call `set_depth_buffer(api.linear_depth_output)` after a path-tracer resize and
 `examples/example_pathtracing.py --scene contact_lines` for 100k
 contacts with a changing count and fully shuffled ordering.
 
-The high-level curve API also accepts native cubic BÃ©zier segments. Their
-radius is a cubic BÃ©zier scalar using the same parameter and control topology
+The high-level curve API also accepts native cubic Bézier segments. Their
+radius is a cubic Bézier scalar using the same parameter and control topology
 as position:
 
 ```python

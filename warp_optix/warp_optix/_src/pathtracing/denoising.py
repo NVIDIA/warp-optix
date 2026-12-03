@@ -378,14 +378,16 @@ class DlssDenoiser:
     Uses the NGX runtime that ships with the NVIDIA driver (R620+); warp-optix
     distributes no DLSS binary. The bindings are the ``warp_optix._dlss``
     extension, which contains portions of the NVIDIA DLSS SDK and is licensed
-    under the NVIDIA RTX SDKs License (see THIRD_PARTY_NOTICES.txt). ``feature_search_path`` names a folder
-    with an application-supplied ``nvngx_dlssd`` library that takes precedence
-    over the driver's; distributing that library is governed by your own DLSS
-    SDK license, and its NVIDIA signature must stay intact. ``width``/``height`` are the render (input) size and
-    ``output_size`` the reconstructed size; pick the render size for a quality mode
-    with :meth:`optimal_render_size`. ``device``/``stream``: neither given uses the
+    under the NVIDIA RTX SDKs License (see THIRD_PARTY_NOTICES.txt).
+
+    ``width``/``height`` are the render (input) size and ``output_size`` the
+    reconstructed size; pick the render size for a quality mode with
+    :meth:`optimal_render_size`. ``device``/``stream``: neither given uses the
     current CUDA device and its current stream; only ``stream`` uses its device;
-    both must match.
+    both must match. ``feature_search_path`` names a folder with an
+    application-supplied ``nvngx_dlssd`` library that takes precedence over the
+    driver's; distributing that library is governed by your own DLSS SDK
+    license, and its NVIDIA signature must stay intact.
 
     Inputs are copied into owned CUDA textures. DLSS needs every guide of
     :class:`DenoiserInputs`, including ``depth`` (linear view depth) and

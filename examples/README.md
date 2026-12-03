@@ -26,7 +26,7 @@ uv sync --extra pathtracing --extra ui --extra usd
 
 ```bash
 uv run python examples/example_pathtracing.py --scene chess           # procedural chess set
-uv run python examples/example_pathtracing.py --scene hairball        # cubic BÃ©zier curves
+uv run python examples/example_pathtracing.py --scene hairball        # cubic Bézier curves
 uv run python examples/example_pathtracing.py --scene arrowball       # ArrowBatch curve arrows
 uv run python examples/example_pathtracing.py --scene contact_lines   # 100k OpenGL lines over the frame
 uv run python examples/example_pathtracing.py --scene glass_chess     # glass and gold pieces

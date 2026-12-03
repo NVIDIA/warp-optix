@@ -413,9 +413,7 @@ class Renderer:
             except Exception as exc:
                 if self.denoiser == "optix":
                     raise
-                self.denoiser_error = "; ".join(
-                    filter(None, (self.denoiser_error, f"OptiX initialization failed: {exc}"))
-                )
+                self.denoiser_error = f"OptiX initialization failed: {exc}"
                 logger.warning("Denoiser fallback: %s", self.denoiser_error)
                 self._set_render_resolution(self.width, self.height)
         else:

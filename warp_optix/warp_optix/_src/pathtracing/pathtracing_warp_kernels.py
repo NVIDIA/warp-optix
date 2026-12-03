@@ -416,7 +416,7 @@ def _compute_ray_origin(params: PathtraceLaunchParams) -> wp.vec3:
 
 
 # ---------------------------------------------------------------------------
-# Physical sky model â€” 1:1 translation of Newton sky_common.h
+# Physical sky model — 1:1 translation of Newton sky_common.h
 # ---------------------------------------------------------------------------
 
 
@@ -504,7 +504,7 @@ def _sky_calc_sun_color(sun_dir_z: wp.float32, turbidity: wp.float32) -> wp.vec3
 
 @wp.func
 def _sky_luminance(d: wp.vec3, sun_dir: wp.vec3, turbidity: wp.float32) -> wp.float32:
-    """skyLuminance (sky_common.h line 198) â€” recomputes its own clamped cosGamma."""
+    """skyLuminance (sky_common.h line 198) — recomputes its own clamped cosGamma."""
     cos_gamma = wp.clamp(wp.dot(sun_dir, d), 0.0, 1.0)
     gamma = wp.acos(cos_gamma)
     cos_theta = d[2]
@@ -527,7 +527,7 @@ def _sky_color_xyz(
     turbidity: wp.float32,
     luminance: wp.float32,
 ) -> wp.vec3:
-    """skyColorXyz (sky_common.h line 141) â€” takes full float3 vectors like C++."""
+    """skyColorXyz (sky_common.h line 141) — takes full float3 vectors like C++."""
     cos_gamma = wp.dot(sun_pos, d)
     if cos_gamma > 1.0:
         cos_gamma = 2.0 - cos_gamma
@@ -1675,7 +1675,7 @@ def _payload_get_barycentrics(p: PrimaryPayload) -> wp.vec3:
 MICROFACET_MIN_ROUGHNESS = 0.0014142
 
 # ---------------------------------------------------------------------------
-# GGX microfacet BSDF â€” 1:1 translation of Newton pbr_common.h
+# GGX microfacet BSDF — 1:1 translation of Newton pbr_common.h
 # ---------------------------------------------------------------------------
 
 BSDF_EVENT_ABSORB = 0
@@ -2396,7 +2396,7 @@ def _bsdf_sample(
     return result
 
 
-# cosineSampleHemisphere (func_common.h line 428) â€” returns local tangent-space direction
+# cosineSampleHemisphere (func_common.h line 428) — returns local tangent-space direction
 @wp.func
 def _sample_cosine_hemisphere_local(r1: wp.float32, r2: wp.float32) -> wp.vec3:
     r = wp.sqrt(r1)
@@ -2605,7 +2605,7 @@ def _evaluate_material_from_payload(
     # Handedness is an orientation, not a scale. Interpolation across mirrored
     # UVs can produce values between -1 and 1; using their magnitude squashes
     # the shading frame and turns isotropic specular lobes into curved streaks.
-    bs = -1.0 if bitangent_sign < 0.0 else 1.0
+    bs = wp.sign(bitangent_sign)
     b = wp.normalize(wp.cross(n, t)) * bs
 
     materials = params.compact_materials
@@ -2874,7 +2874,7 @@ def primary_raygen(params: PathtraceLaunchParams):
         )
         pbr = _set_incident_medium_for_hit(pbr, _payload_get_front_face(payload))
 
-        # C++ line 253: origin = offsetRay(hitPos, pbrMat.Ng) â€” use geometric normal
+        # C++ line 253: origin = offsetRay(hitPos, pbrMat.Ng) — use geometric normal
         origin = _offset_ray(hit_pos, pbr.Ng)
 
         # C++ lines 273-277: non-mirror surface check
@@ -2889,7 +2889,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             found_opaque_hit = wp.bool(True)
             break
 
-        # C++ lines 280-308: mirror hit â€” accumulate PSR chain
+        # C++ lines 280-308: mirror hit — accumulate PSR chain
         is_psr = wp.bool(True)
         found_opaque_hit = wp.bool(True)
         psr_direct_radiance = psr_direct_radiance + _mul_vec3(psr_throughput, pbr.color)

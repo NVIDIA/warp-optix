@@ -88,13 +88,10 @@ message(STATUS "Using cuda.h from: ${WARP_OPTIX_CUDA_INCLUDE_DIR}")
 # Optional DLSS Ray Reconstruction (NGX header-only mode)
 #------------------------------------------------------------------------------
 
-# On by default: published wheels include DLSS. Header-only mode compiles
-# portions of the proprietary DLSS SDK (the NGX runtime loader nvsdk_ngx_loader.h,
-# and the SDK's declarations and parameter-name strings) into a separate
-# extension, _dlss, so that they stay apart from the Apache-2.0 and BSD-3-Clause
-# code in _ext. _dlss is licensed under the NVIDIA RTX SDKs License, which is
-# installed with it. No SDK library or DLSS binary is linked or shipped; the
-# driver (R620+) provides the Ray Reconstruction runtime.
+# On by default: published wheels include DLSS. The DLSS SDK portions are
+# compiled into their own extension, _dlss, never into _ext, and _dlss ships
+# with the NVIDIA RTX SDKs License (see cmake/FetchDLSSHeaders.cmake and
+# THIRD_PARTY_NOTICES.txt).
 if(NOT DEFINED WARP_OPTIX_ENABLE_DLSS AND DEFINED ENV{WARP_OPTIX_ENABLE_DLSS})
   set(WARP_OPTIX_ENABLE_DLSS "$ENV{WARP_OPTIX_ENABLE_DLSS}")
 endif()
@@ -119,6 +116,8 @@ target_link_libraries(_ext PRIVATE
     pybind11::headers
     ${CMAKE_DL_LIBS}
 )
+
+
 target_compile_features(_ext PRIVATE cxx_std_17)
 
 # MSVC 17.10+ constructs std::mutex constexpr, which crashes on lock when an
@@ -155,10 +154,8 @@ install(DIRECTORY "${optix_headers_SOURCE_DIR}/include/"
         DESTINATION ${WARP_OPTIX_INSTALL_DIR}/include)
 install(FILES "${optix_headers_SOURCE_DIR}/LICENSE.txt"
         DESTINATION ${WARP_OPTIX_INSTALL_DIR}/include RENAME OptiX_LICENSE.txt)
-# _dlss contains portions of the DLSS SDK (see above), so its license is
-# installed beside it. The same text is committed as
-# licenses/NVIDIA_RTX_SDKs_LICENSE.txt, which pyproject.toml also lists as a
-# license file of the distribution; it must match the SDK actually compiled in.
+# Install the RTX SDKs License beside _dlss. The committed copy (also a license
+# file in pyproject.toml) must match the license of the SDK compiled in.
 if(WARP_OPTIX_ENABLE_DLSS)
   set(_rtx_license "${CMAKE_CURRENT_SOURCE_DIR}/licenses/NVIDIA_RTX_SDKs_LICENSE.txt")
   file(SHA256 "${DLSS_LICENSE_FILE}" _sdk_license_hash)
