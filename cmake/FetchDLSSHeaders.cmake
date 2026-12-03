@@ -5,13 +5,12 @@
 # DLSS Ray Reconstruction in header-only mode (NVSDK_NGX_HEADER_ONLY), and
 # DLSS_LICENSE_FILE, the SDK's license (NVIDIA RTX SDKs License).
 #
-# Header-only mode compiles portions of the SDK into the extension: the NGX
-# runtime loader (nvsdk_ngx_loader.h, nvsdk_ngx_standalone_*.h) and the
+# Header-only mode compiles portions of the SDK into the _dlss extension: the
+# NGX runtime loader (nvsdk_ngx_loader.h, nvsdk_ngx_standalone_*.h) and the
 # declarations and parameter-name strings of the remaining headers. No SDK
 # library or DLSS runtime is linked or installed; the driver (R620+) ships the
-# Ray Reconstruction runtime. Builds with DLSS are therefore governed by the
-# NVIDIA RTX SDKs License, which is installed alongside the extension (see
-# THIRD_PARTY_NOTICES.txt).
+# Ray Reconstruction runtime. _dlss is therefore licensed under the NVIDIA RTX
+# SDKs License, which is installed alongside it (see THIRD_PARTY_NOTICES.txt).
 #
 # The headers are proprietary NVIDIA SDK files, so they are downloaded at build
 # time into the git-ignored third_party/ directory and never committed. Each file
@@ -86,7 +85,7 @@ set(DLSS_LICENSE_FILE "${_dlss_root}/LICENSE.txt")
 message(STATUS
   "DLSS support uses the NVIDIA DLSS SDK, which is licensed under the NVIDIA RTX SDKs "
   "License (${DLSS_LICENSE_FILE}), not Apache-2.0. Building or distributing warp-optix "
-  "with WARP_OPTIX_ENABLE_DLSS=ON means accepting its terms.")
+  "with WARP_OPTIX_ENABLE_DLSS=ON (the default) means accepting its terms.")
 
 add_library(DLSS::Headers INTERFACE IMPORTED)
 target_include_directories(DLSS::Headers INTERFACE "${_dlss_root}/include")

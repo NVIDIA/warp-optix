@@ -64,5 +64,7 @@ Warp integration uses [Apache-2.0](https://github.com/NVIDIA/warp-optix/blob/mai
 supplemental bindings use [BSD-3-Clause](https://github.com/NVIDIA/warp-optix/blob/main/LICENSE.txt).
 Bundled OptiX headers retain their
 [NVIDIA SDK terms](https://github.com/NVIDIA/warp-optix/blob/main/OptiX_LICENSE.txt).
+The DLSS extension module `warp_optix/_dlss` contains portions of the NVIDIA DLSS SDK and is licensed under the
+[NVIDIA RTX SDKs License](https://github.com/NVIDIA/warp-optix/blob/main/licenses/NVIDIA_RTX_SDKs_LICENSE.txt).
 See [third-party notices](https://github.com/NVIDIA/warp-optix/blob/main/THIRD_PARTY_NOTICES.txt)
 for component licenses and source provenance. License texts accompany the distribution.

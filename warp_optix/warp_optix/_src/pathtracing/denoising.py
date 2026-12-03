@@ -376,8 +376,9 @@ class DlssDenoiser:
     """DLSS Ray Reconstruction: denoising, optionally with upscaling, on one CUDA stream.
 
     Uses the NGX runtime that ships with the NVIDIA driver (R620+); warp-optix
-    distributes no DLSS binary. Use of DLSS is subject to the NVIDIA RTX SDKs
-    License (see THIRD_PARTY_NOTICES.txt). ``feature_search_path`` names a folder
+    distributes no DLSS binary. The bindings are the ``warp_optix._dlss``
+    extension, which contains portions of the NVIDIA DLSS SDK and is licensed
+    under the NVIDIA RTX SDKs License (see THIRD_PARTY_NOTICES.txt). ``feature_search_path`` names a folder
     with an application-supplied ``nvngx_dlssd`` library that takes precedence
     over the driver's; distributing that library is governed by your own DLSS
     SDK license, and its NVIDIA signature must stay intact. ``width``/``height`` are the render (input) size and

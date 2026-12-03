@@ -88,16 +88,17 @@ message(STATUS "Using cuda.h from: ${WARP_OPTIX_CUDA_INCLUDE_DIR}")
 # Optional DLSS Ray Reconstruction (NGX header-only mode)
 #------------------------------------------------------------------------------
 
-# Off by default until release approval. Header-only mode compiles portions of
-# the proprietary DLSS SDK into _ext: the NGX runtime loader (nvsdk_ngx_loader.h)
-# and the SDK's declarations and parameter-name strings. A DLSS-enabled build is
-# therefore subject to the NVIDIA RTX SDKs License, which is installed with it.
-# No SDK library or DLSS binary is linked or shipped; the driver (R620+) provides
-# the Ray Reconstruction runtime.
+# On by default: published wheels include DLSS. Header-only mode compiles
+# portions of the proprietary DLSS SDK (the NGX runtime loader nvsdk_ngx_loader.h,
+# and the SDK's declarations and parameter-name strings) into a separate
+# extension, _dlss, so that they stay apart from the Apache-2.0 and BSD-3-Clause
+# code in _ext. _dlss is licensed under the NVIDIA RTX SDKs License, which is
+# installed with it. No SDK library or DLSS binary is linked or shipped; the
+# driver (R620+) provides the Ray Reconstruction runtime.
 if(NOT DEFINED WARP_OPTIX_ENABLE_DLSS AND DEFINED ENV{WARP_OPTIX_ENABLE_DLSS})
   set(WARP_OPTIX_ENABLE_DLSS "$ENV{WARP_OPTIX_ENABLE_DLSS}")
 endif()
-option(WARP_OPTIX_ENABLE_DLSS "Build DLSS Ray Reconstruction bindings (NGX header-only)" OFF)
+option(WARP_OPTIX_ENABLE_DLSS "Build the DLSS Ray Reconstruction extension (_dlss, NGX header-only)" ON)
 if(WARP_OPTIX_ENABLE_DLSS)
   include(FetchDLSSHeaders)
 endif()
@@ -106,7 +107,7 @@ endif()
 # Main build
 #------------------------------------------------------------------------------
 
-python_add_library(_ext MODULE src/extension.cpp src/dlss.cpp WITH_SOABI)
+python_add_library(_ext MODULE src/extension.cpp WITH_SOABI)
 set_target_properties(_ext PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
@@ -118,22 +119,30 @@ target_link_libraries(_ext PRIVATE
     pybind11::headers
     ${CMAKE_DL_LIBS}
 )
-if(WARP_OPTIX_ENABLE_DLSS)
-  target_compile_definitions(_ext PRIVATE WARP_OPTIX_ENABLE_DLSS=1)
-  target_link_libraries(_ext PRIVATE DLSS::Headers)
-  # The NGX header-only shims forward __VA_ARGS__ through nested macros, which
-  # needs MSVC's standards-conforming preprocessor.
-  if(MSVC)
-    set_source_files_properties(src/dlss.cpp PROPERTIES COMPILE_OPTIONS "/Zc:preprocessor")
-  endif()
-endif()
-
 target_compile_features(_ext PRIVATE cxx_std_17)
 
 # MSVC 17.10+ constructs std::mutex constexpr, which crashes on lock when an
 # msvcp140.dll older than 14.40 is loaded. Keep the wheel safe on such systems.
 if(MSVC)
   target_compile_definitions(_ext PRIVATE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+endif()
+
+# The DLSS SDK portions go into their own module, never into _ext (see above).
+if(WARP_OPTIX_ENABLE_DLSS)
+  python_add_library(_dlss MODULE src/dlss.cpp WITH_SOABI)
+  set_target_properties(_dlss PROPERTIES
+      CXX_VISIBILITY_PRESET hidden
+      VISIBILITY_INLINES_HIDDEN ON
+  )
+  target_include_directories(_dlss SYSTEM PRIVATE "${WARP_OPTIX_CUDA_INCLUDE_DIR}")
+  target_link_libraries(_dlss PRIVATE DLSS::Headers pybind11::headers)
+  target_compile_features(_dlss PRIVATE cxx_std_17)
+  if(MSVC)
+    target_compile_definitions(_dlss PRIVATE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+    # The NGX header-only shims forward __VA_ARGS__ through nested macros, which
+    # needs MSVC's standards-conforming preprocessor.
+    target_compile_options(_dlss PRIVATE /Zc:preprocessor)
+  endif()
 endif()
 
 # The dependency owns optix._optix. Install only our supplemental extension,
@@ -146,9 +155,19 @@ install(DIRECTORY "${optix_headers_SOURCE_DIR}/include/"
         DESTINATION ${WARP_OPTIX_INSTALL_DIR}/include)
 install(FILES "${optix_headers_SOURCE_DIR}/LICENSE.txt"
         DESTINATION ${WARP_OPTIX_INSTALL_DIR}/include RENAME OptiX_LICENSE.txt)
-# DLSS-enabled builds contain portions of the DLSS SDK (see above), so they carry
-# its license; builds without DLSS contain none and do not.
+# _dlss contains portions of the DLSS SDK (see above), so its license is
+# installed beside it. The same text is committed as
+# licenses/NVIDIA_RTX_SDKs_LICENSE.txt, which pyproject.toml also lists as a
+# license file of the distribution; it must match the SDK actually compiled in.
 if(WARP_OPTIX_ENABLE_DLSS)
-  install(FILES "${DLSS_LICENSE_FILE}"
-          DESTINATION ${WARP_OPTIX_INSTALL_DIR}/licenses RENAME NVIDIA_RTX_SDKs_LICENSE.txt)
+  set(_rtx_license "${CMAKE_CURRENT_SOURCE_DIR}/licenses/NVIDIA_RTX_SDKs_LICENSE.txt")
+  file(SHA256 "${DLSS_LICENSE_FILE}" _sdk_license_hash)
+  file(SHA256 "${_rtx_license}" _shipped_license_hash)
+  if(NOT _sdk_license_hash STREQUAL _shipped_license_hash)
+    message(FATAL_ERROR
+      "The DLSS SDK license (${DLSS_LICENSE_FILE}) differs from ${_rtx_license}. "
+      "Have the new license reviewed, then update the committed copy.")
+  endif()
+  install(TARGETS _dlss DESTINATION ${WARP_OPTIX_INSTALL_DIR})
+  install(FILES "${_rtx_license}" DESTINATION ${WARP_OPTIX_INSTALL_DIR}/licenses)
 endif()

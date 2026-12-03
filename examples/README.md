@@ -45,7 +45,8 @@ Image credits and rendering details are in [docs/images/README.md](../docs/image
 Common options: `--width`, `--height`, `--denoiser {auto,dlss,optix,none}`, `--exposure`,
 `--max-frames N`, `--screenshot out.png`. Run with `--help` for per-scene options.
 
-DLSS builds also support `--denoiser dlss --dlss-quality balanced`; see
+DLSS Ray Reconstruction (NVIDIA driver R620 or newer) is selected with
+`--denoiser dlss --dlss-quality balanced`; see
 [DLSS Ray Reconstruction](../docs/pathtracing.md#dlss-ray-reconstruction).
 
 ## Ray tracing with the core API

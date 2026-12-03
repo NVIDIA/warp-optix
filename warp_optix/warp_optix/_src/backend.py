@@ -1,11 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Compose PyOptiX with the small extension shipped by warp-optix.
+"""Compose PyOptiX with the small extensions shipped by warp-optix.
 
 PyOptiX owns every standard OptiX object and its destruction. The extension
 adds missing operations as functions; it never modifies the `optix` module or
 registers a second copy of its types.
+
+DLSS Ray Reconstruction bindings live in a separate extension, `_dlss`, which
+contains portions of the NVIDIA DLSS SDK and is licensed under the NVIDIA RTX
+SDKs License; `_ext` contains none of the SDK. Builds without DLSS have no `_dlss`.
 """
 
 from importlib import import_module
@@ -70,6 +74,11 @@ def _load_backend():
                 "optix_version",
             ):
                 setattr(backend, name, getattr(module, name))
+    backend.DLSS_ENABLED = _dlss is not None
+    if _dlss is not None:
+        for name in dir(_dlss):
+            if not name.startswith("_"):
+                setattr(backend, name, getattr(_dlss, name))
     backend.moduleCreate = module_create
     backend.builtinISModuleGet = builtin_is_module_get
 
@@ -99,6 +108,13 @@ except ImportError as error:
         "The warp-optix supplemental extension could not be loaded. "
         "Install a compatible wheel or build this repository with `pip install .`."
     ) from error
+
+try:
+    _dlss = import_module("warp_optix._dlss")
+except ModuleNotFoundError as error:
+    if error.name != "warp_optix._dlss":
+        raise
+    _dlss = None
 
 _backend = _load_backend()
 

@@ -10,18 +10,19 @@
 // NVIDIA binary is linked or distributed. The loader defines non-inline
 // functions, so this must remain the only translation unit that includes it.
 //
-// Licensing: the loader and the SDK's declarations and parameter-name strings
-// are compiled into _ext, so a build with WARP_OPTIX_ENABLE_DLSS contains
-// portions of the DLSS SDK and is governed by the NVIDIA RTX SDKs License (see
-// THIRD_PARTY_NOTICES.txt). The SDK headers are fetched at build time and are
-// not part of this repository. This file's own code is Apache-2.0.
+// Licensing: this file is the only source of the warp_optix._dlss extension, a
+// module of its own so that the DLSS SDK portions stay apart from the
+// Apache-2.0 and BSD-3-Clause code in warp_optix._ext. The compiled _dlss
+// module contains the SDK's runtime loader, declarations, and parameter-name
+// strings, and is licensed under the NVIDIA RTX SDKs License
+// (licenses/NVIDIA_RTX_SDKs_LICENSE.txt; see THIRD_PARTY_NOTICES.txt). The SDK
+// headers are fetched at build time and are not part of this repository. The
+// source code of this file is Apache-2.0.
 //
 // Header-only mode only provides the NVSDK_NGX_CUDA_* entry points. The C
 // parameter functions (NVSDK_NGX_Parameter_SetUI, ...) and the helper macros
 // built on them are static-library exports, so parameters are set through the
 // NVSDK_NGX_Parameter virtual interface instead, as Blender Cycles does.
-
-#ifdef WARP_OPTIX_ENABLE_DLSS
 
 #include <pybind11/operators.h>
 #include <pybind11/pybind11.h>
@@ -31,6 +32,11 @@
 #define NOMINMAX
 #endif
 #include <cuda.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 #define NVSDK_NGX_HEADER_ONLY
 #include <nvsdk_ngx.h>
@@ -124,6 +130,27 @@ void check(NVSDK_NGX_Result result, const char* what) {
     if (NVSDK_NGX_FAILED(result))
         throw std::runtime_error(std::string(what) + " failed: " + resultString(result) + " (" +
                                  std::to_string(static_cast<unsigned>(result)) + ")");
+}
+
+// The CUDA driver is resolved at run time, as in extension.cpp, so that building
+// needs only cuda.h and the wheel links no CUDA library. Warp has already loaded it.
+CUcontext currentCudaContext() {
+    using CtxGetCurrentFn = CUresult(CUDAAPI*)(CUcontext*);
+    static const CtxGetCurrentFn function = [] {
+#ifdef _WIN32
+        HMODULE driver = LoadLibraryExA("nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return driver ? reinterpret_cast<CtxGetCurrentFn>(GetProcAddress(driver, "cuCtxGetCurrent")) : nullptr;
+#else
+        void* driver = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
+        return driver ? reinterpret_cast<CtxGetCurrentFn>(dlsym(driver, "cuCtxGetCurrent")) : nullptr;
+#endif
+    }();
+    if (!function)
+        throw std::runtime_error("Cannot load cuCtxGetCurrent from the NVIDIA driver library");
+    CUcontext context = nullptr;
+    if (function(&context) != CUDA_SUCCESS || context == nullptr)
+        throw std::runtime_error("DLSS RR requires a current CUDA context.");
+    return context;
 }
 
 Parameters::Parameters() {
@@ -457,9 +484,7 @@ DlssRRDenoiser create(DlssRRContext& context, const DlssRRInitInfo& initInfo, ui
     createFlags |= initInfo.mvJittered ? NVSDK_NGX_DLSS_Feature_Flags_MVJittered : 0;
     createFlags |= initInfo.autoExposure ? NVSDK_NGX_DLSS_Feature_Flags_AutoExposure : 0;
 
-    CUcontext cuContext = nullptr;
-    if (cuCtxGetCurrent(&cuContext) != CUDA_SUCCESS || cuContext == nullptr)
-        throw std::runtime_error("DLSS RR requires a current CUDA context.");
+    CUcontext cuContext = currentCudaContext();
 
     Parameters params;
     // The CUDA context and stream the feature runs on.
@@ -565,7 +590,8 @@ void denoise(DlssRRDenoiser& denoiser, unsigned int renderWidth, unsigned int re
 
 } // namespace
 
-void register_dlss_bindings(py::module_& m) {
+PYBIND11_MODULE(_dlss, m) {
+    m.doc() = "DLSS Ray Reconstruction bindings (contains portions of the NVIDIA DLSS SDK)";
     m.attr("DLSS_SDK_VERSION") = static_cast<unsigned int>(NVSDK_NGX_Version_API);
     m.attr("DLSS_DEFAULT_PROJECT_ID") = kDefaultProjectId;
 
@@ -645,5 +671,3 @@ void register_dlss_bindings(py::module_& m) {
         .def_readwrite("optimalWidth", &DlssRRSupportedSizes::optimalWidth)
         .def_readwrite("optimalHeight", &DlssRRSupportedSizes::optimalHeight);
 }
-
-#endif // WARP_OPTIX_ENABLE_DLSS

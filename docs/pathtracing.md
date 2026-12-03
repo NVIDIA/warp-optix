@@ -67,17 +67,18 @@ the RR runtime that ships with the NVIDIA driver since R620
 NGX SDK in header-only mode (`NVSDK_NGX_HEADER_ONLY`), links no NVIDIA library,
 and distributes no DLSS binary.
 
-DLSS support is **off by default**, and published wheels are built without it.
-Header-only mode compiles portions of the proprietary DLSS SDK into the
-extension: the NGX runtime loader (`nvsdk_ngx_loader.h`) and the SDK's
-declarations and parameter names. Build it in explicitly; the SDK headers and
-license (8 files, pinned commit, SHA-256 verified) are fetched at build time
-into the git-ignored `third_party/` and never committed:
+Published wheels include DLSS support. Header-only mode compiles portions of
+the proprietary DLSS SDK, the NGX runtime loader (`nvsdk_ngx_loader.h`) and the
+SDK's declarations and parameter names, into a separate extension module,
+`warp_optix/_dlss`; the rest of warp-optix contains no part of the SDK. When
+building from source, the SDK headers and license (8 files, pinned commit,
+SHA-256 verified) are fetched into the git-ignored `third_party/` and never
+committed:
 
 ```bash
-WARP_OPTIX_ENABLE_DLSS=ON pip install .
-# or: pip install . -C cmake.define.WARP_OPTIX_ENABLE_DLSS=ON
+pip install .
 # DLSS_ROOT=/path/to/DLSS-SDK uses a local SDK instead of downloading headers.
+# WARP_OPTIX_ENABLE_DLSS=OFF pip install . builds without _dlss.
 ```
 
 ```python
@@ -129,11 +130,14 @@ DLSS SDK license, and its NVIDIA signature must stay intact.
 
 ### DLSS licensing
 
-The DLSS SDK is licensed under the NVIDIA RTX SDKs License, not Apache-2.0.
-Building with `WARP_OPTIX_ENABLE_DLSS=ON` means using the SDK and accepting its
-license (`third_party/dlss-headers-*/LICENSE.txt`), and DLSS-enabled builds
-install it as `warp_optix/licenses/NVIDIA_RTX_SDKs_LICENSE.txt`. Among other
-terms, DLSS:
+The DLSS SDK is licensed under the
+[NVIDIA RTX SDKs License](../licenses/NVIDIA_RTX_SDKs_LICENSE.txt), not
+Apache-2.0 or BSD-3-Clause. The SDK portions in warp-optix are confined to the
+extension module `warp_optix/_dlss`, which is licensed under that license. Every
+wheel includes the license as `warp_optix/licenses/NVIDIA_RTX_SDKs_LICENSE.txt`
+and in its package metadata, together with `THIRD_PARTY_NOTICES.txt`. Building
+from source with DLSS (the default) means using the SDK and accepting its
+license. Among other terms, the SDK:
 
 - is licensed for systems with NVIDIA GPUs only;
 - may be deployed in a cloud service only on systems that consume NVIDIA vGPU
@@ -142,9 +146,10 @@ terms, DLSS:
   catastrophic loss (for example avionics, navigation, military, medical, or
   life-support applications) without a separate agreement with NVIDIA.
 
-If you distribute an application that uses DLSS through warp-optix, the license
-also requires you to notify NVIDIA before its commercial release
-(https://developer.nvidia.com/sw-notification) and to credit NVIDIA DLSS in its
+If you distribute an application that includes warp-optix, review the license
+for your obligations; among them, it requires notifying NVIDIA before the
+commercial release of an application that integrates the SDK
+(https://developer.nvidia.com/sw-notification) and crediting NVIDIA DLSS in its
 about box or credits, if it has one. See `THIRD_PARTY_NOTICES.txt`; license
 questions go to nvidia-rtx-license-questions@nvidia.com.
 

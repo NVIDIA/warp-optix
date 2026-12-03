@@ -52,6 +52,19 @@ def test_package_ships_no_dlss_binary():
         assert not list(root.glob("*nvngx*")) and not list(root.glob("*dlss*.dll"))
 
 
+def test_dlss_sdk_portions_are_separate_from_ext():
+    # The DLSS SDK portions are confined to warp_optix._dlss, which ships with
+    # the NVIDIA RTX SDKs License beside it; _ext holds none of them.
+    from warp_optix import _ext
+
+    assert not any("dlss" in name.lower() or "ngx" in name.lower() for name in dir(_ext))
+    if DLSS_BUILT:
+        from warp_optix import _dlss
+
+        license_file = Path(_dlss.__file__).resolve().parent / "licenses" / "NVIDIA_RTX_SDKs_LICENSE.txt"
+        assert license_file.read_text(encoding="utf-8").startswith("NVIDIA RTX SDKs LICENSE")
+
+
 def test_build_flag_matches_bindings():
     assert DLSS_BUILT == hasattr(native, "DlssRRContext")
     if DLSS_BUILT:
@@ -108,7 +121,7 @@ class _FakeStream:
 
 
 def test_renderer_auto_never_selects_dlss(monkeypatch):
-    # DLSS is opt-in because its license restricts some deployments: 'auto' must
+    # DLSS is used only when selected explicitly: 'auto' must
     # not even query it, and an explicit request on an unsupported system fails.
     module = __import__("warp_optix._src.pathtracing.pathtracing_viewer", fromlist=["x"])
     queries = []

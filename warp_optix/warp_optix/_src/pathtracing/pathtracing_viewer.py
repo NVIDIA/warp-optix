@@ -343,8 +343,7 @@ class Renderer:
 
         Explicit selections require the backend; 'auto' tries OptiX, then raw
         rendering. DLSS Ray Reconstruction (driver R620+) is used only when
-        selected explicitly, because its use is subject to the NVIDIA RTX SDKs
-        License. Backend-specific resolution settings are retained.
+        selected explicitly. Backend-specific resolution settings are retained.
         """
         mode = self._normalize_denoiser(denoiser)
         upscale = self.optix_upscale if optix_upscale is None else bool(optix_upscale)
@@ -393,8 +392,7 @@ class Renderer:
         if self._device is None:
             self._set_render_resolution(self.width, self.height)
             return
-        # DLSS is opt-in: its license restricts some deployments (for example
-        # cloud services without NVIDIA vGPU), so 'auto' never selects it.
+        # DLSS is used only when selected explicitly; 'auto' never selects it.
         if self.denoiser == "dlss":
             self._init_dlss_denoiser()
             return
