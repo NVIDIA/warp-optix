@@ -1,0 +1,2 @@
+# Must stay byte-identical to the DLSS SDK license; the build compares their hashes.
+licenses/NVIDIA_RTX_SDKs_LICENSE.txt -text

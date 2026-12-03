@@ -49,7 +49,7 @@ When updating PyOptiX:
 4. Verify both import orders, upstream type identity, module metadata,
    continuation callables, temporal denoising, cooperative-vector conversion,
    and an OptiX-denoised frame on a supported GPU.
-5. Inspect wheels: `warp_optix/_ext` is expected; `warp_optix/_bindings`,
+5. Inspect wheels: `warp_optix/_ext` and `warp_optix/_dlss` are expected; `warp_optix/_bindings`,
    `optix/_optix`, and a top-level replacement `optix` package are not.
 
 Runnable samples live in `examples/`; dependency and supplemental-binding regressions live

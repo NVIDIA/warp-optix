@@ -16,6 +16,7 @@ pip install warp-optix
 
 GPU execution requires a compatible NVIDIA GPU and driver; no CUDA Toolkit or
 OptiX SDK is needed. Wheels support Python 3.12 on Linux x86-64, Linux aarch64 and Windows x64.
+The optional DLSS Ray Reconstruction denoiser requires an RTX GPU and driver R620 or newer.
 Source builds require Python 3.12 and a C++17 compiler. See the
 [installation guide](https://github.com/NVIDIA/warp-optix/blob/main/README.md#installation)
 for source and development setup.
@@ -64,5 +65,7 @@ Warp integration uses [Apache-2.0](https://github.com/NVIDIA/warp-optix/blob/mai
 supplemental bindings use [BSD-3-Clause](https://github.com/NVIDIA/warp-optix/blob/main/LICENSE.txt).
 Bundled OptiX headers retain their
 [NVIDIA SDK terms](https://github.com/NVIDIA/warp-optix/blob/main/OptiX_LICENSE.txt).
+The DLSS extension module `warp_optix/_dlss` contains portions of the NVIDIA DLSS SDK and is licensed under the
+[NVIDIA RTX SDKs License](https://github.com/NVIDIA/warp-optix/blob/main/licenses/NVIDIA_RTX_SDKs_LICENSE.txt).
 See [third-party notices](https://github.com/NVIDIA/warp-optix/blob/main/THIRD_PARTY_NOTICES.txt)
 for component licenses and source provenance. License texts accompany the distribution.

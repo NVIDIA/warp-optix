@@ -36,7 +36,7 @@ import warp_optix as wo
 from . import pathtracing_warp_kernels as pwk
 from .camera import Camera, cross3
 from .defaults import DEFAULT_VIEWER_HEIGHT, DEFAULT_VIEWER_WIDTH
-from .denoising import DenoiserInputs, OptixDenoiser
+from .denoising import DLSS_QUALITY_MODES, DenoiserInputs, DlssDenoiser, OptixDenoiser, dlss_rr_requirements
 from .environment_map import EnvironmentMap
 from .lighting import RENDERER_RADIANCE_PER_NIT
 from .scene import Scene
@@ -174,6 +174,7 @@ class Renderer:
         backface_culling: bool = True,
         denoiser: str | None = None,
         optix_upscale: bool = False,
+        dlss_quality: str = "balanced",
     ):
         """
         Initialize the path tracing viewer.
@@ -198,7 +199,11 @@ class Renderer:
         self._denoiser_explicit = denoiser is not None
         self.denoiser = self._normalize_denoiser(denoiser if denoiser is not None else "auto")
         self.optix_upscale = bool(optix_upscale)
+        if dlss_quality not in DLSS_QUALITY_MODES:
+            raise ValueError(f"dlss_quality must be one of {sorted(DLSS_QUALITY_MODES)}")
+        self.dlss_quality = dlss_quality
         self._optix_denoiser = None
+        self._dlss_denoiser = None
         self.denoiser_error: str | None = None
         self.enable_set = bool(enable_set)
         self.enable_cuda_graphs = bool(enable_cuda_graphs)
@@ -318,33 +323,45 @@ class Renderer:
     @staticmethod
     def _normalize_denoiser(value: str) -> str:
         value = str(value).strip().lower()
-        if value not in ("auto", "optix", "none"):
-            raise ValueError("denoiser must be 'auto', 'optix', or 'none'")
+        if value not in ("auto", "dlss", "optix", "none"):
+            raise ValueError("denoiser must be 'auto', 'dlss', 'optix', or 'none'")
         return value
 
     @property
     def active_denoiser(self) -> str:
+        if self._dlss_denoiser is not None:
+            return "dlss"
         return "optix" if self._optix_denoiser is not None else "none"
 
-    def set_denoiser(self, denoiser: str, *, optix_upscale: bool | None = None):
+    @property
+    def _temporal_denoiser(self):
+        """The active temporal reconstruction backend, which accumulates history itself."""
+        return self._dlss_denoiser if self._dlss_denoiser is not None else self._optix_denoiser
+
+    def set_denoiser(self, denoiser: str, *, optix_upscale: bool | None = None, dlss_quality: str | None = None):
         """Switch reconstruction backends without rebuilding the scene.
 
-        Explicit selections require the backend; 'auto' tries OptiX,
-        then raw rendering. Backend-specific resolution settings are retained.
+        Explicit selections require the backend; 'auto' tries OptiX, then raw
+        rendering. DLSS Ray Reconstruction (driver R620+) is used only when
+        selected explicitly. Backend-specific resolution settings are retained.
         """
         mode = self._normalize_denoiser(denoiser)
         upscale = self.optix_upscale if optix_upscale is None else bool(optix_upscale)
-        if mode == self.denoiser and upscale == self.optix_upscale and self._denoiser_explicit:
+        quality = self.dlss_quality if dlss_quality is None else dlss_quality
+        if quality not in DLSS_QUALITY_MODES:
+            raise ValueError(f"dlss_quality must be one of {sorted(DLSS_QUALITY_MODES)}")
+        current = (self.denoiser, self.optix_upscale, self.dlss_quality)
+        if (mode, upscale, quality) == current and self._denoiser_explicit:
             return
-        previous = self.denoiser, self.optix_upscale, self._denoiser_explicit
-        self.denoiser, self.optix_upscale, self._denoiser_explicit = mode, upscale, True
+        previous = (*current, self._denoiser_explicit)
+        self.denoiser, self.optix_upscale, self.dlss_quality, self._denoiser_explicit = mode, upscale, quality, True
         if self._device is None:
             return
         wp.synchronize_stream(self._render_stream)
         try:
             self._init_denoiser()
         except Exception:
-            self.denoiser, self.optix_upscale, self._denoiser_explicit = previous
+            self.denoiser, self.optix_upscale, self.dlss_quality, self._denoiser_explicit = previous
             self._init_denoiser()
             raise
 
@@ -353,10 +370,16 @@ class Renderer:
             self._optix_denoiser.close()
             self._optix_denoiser = None
 
+    def _destroy_denoisers(self):
+        self._destroy_optix_denoiser()
+        if self._dlss_denoiser is not None:
+            self._dlss_denoiser.close()
+            self._dlss_denoiser = None
+
     def _init_denoiser(self):
         # Release old reconstruction resources before replacing render targets
         # to avoid retaining two generations of allocations during large resizes.
-        self._destroy_optix_denoiser()
+        self._destroy_denoisers()
         self.denoiser_error = None
         self._denoiser_status_reported = False
         self.sample_index = 0
@@ -368,6 +391,10 @@ class Renderer:
         self._sync_prev_camera_matrices_to_current()
         if self._device is None:
             self._set_render_resolution(self.width, self.height)
+            return
+        # DLSS is used only when selected explicitly; 'auto' never selects it.
+        if self.denoiser == "dlss":
+            self._init_dlss_denoiser()
             return
         if self.denoiser in ("optix", "auto"):
             try:
@@ -391,6 +418,25 @@ class Renderer:
                 self._set_render_resolution(self.width, self.height)
         else:
             self._set_render_resolution(self.width, self.height)
+
+    def _init_dlss_denoiser(self):
+        """Create the DLSS Ray Reconstruction backend for an explicit 'dlss' selection."""
+        requirements = dlss_rr_requirements(self._render_stream.device)
+        if not requirements["supported"]:
+            raise RuntimeError(f"DLSS Ray Reconstruction unavailable: {requirements['reason']}")
+        render_width, render_height = DlssDenoiser.optimal_render_size((self.width, self.height), self.dlss_quality)
+        self._set_render_resolution(render_width, render_height)
+        try:
+            self._dlss_denoiser = DlssDenoiser(
+                self._render_width,
+                self._render_height,
+                output_size=(self.width, self.height),
+                quality=self.dlss_quality,
+                stream=self._render_stream,
+            )
+        except Exception:
+            self._set_render_resolution(self.width, self.height)
+            raise
 
     def _denoiser_inputs(self, color=None) -> DenoiserInputs:
         return DenoiserInputs(
@@ -1027,7 +1073,7 @@ class Renderer:
 
     def _update_temporal_state(self, camera: _CameraMatrices, use_external_accum: bool) -> bool:
         """Update accumulation state and return whether temporal history resets."""
-        if self._optix_denoiser is not None:
+        if self._temporal_denoiser is not None:
             return False
 
         reset_temporal = self.output_mode != self._last_output_mode or camera.key != self._accum_camera_key
@@ -1145,7 +1191,7 @@ class Renderer:
             # A reset frame has no previous frame: measure motion from this camera, not one set before it.
             self._prev_mvp = camera.view_proj
         use_external_accum = (
-            self.accumulate_samples and self._optix_denoiser is None and self._device_camera_state is None
+            self.accumulate_samples and self._temporal_denoiser is None and self._device_camera_state is None
         )
         samples_this_frame = self.samples_per_frame
         reset_temporal = self._update_temporal_state(camera, use_external_accum)
@@ -1159,7 +1205,18 @@ class Renderer:
         self._accum_camera_key = camera.key
         self._last_output_mode = self.output_mode
 
-        if self._optix_denoiser is not None:
+        if self._dlss_denoiser is not None:
+            output = self._dlss_denoiser.apply(
+                self._denoiser_inputs(frame),
+                view_matrix=np.asarray(camera.view, dtype=np.float32).reshape(4, 4),
+                projection_matrix=np.asarray(camera.proj, dtype=np.float32).reshape(4, 4),
+                # DLSS expects the offset that undoes this frame's jitter.
+                jitter=(-self._last_jitter[0], -self._last_jitter[1]),
+                reset=reset_temporal or self._denoiser_reset_history,
+            )
+            self._denoiser_reset_history = False
+            self._process_output(output, resize_final_to_render=False)
+        elif self._optix_denoiser is not None:
             output = self._optix_denoiser.apply(
                 self._denoiser_inputs(frame),
                 reset=reset_temporal or self._denoiser_reset_history,
@@ -1182,7 +1239,7 @@ class Renderer:
             # Tear down resources tied to the old dimensions first.  Native
             # window/output resolution remains uncapped; this only avoids a
             # transient old+new allocation spike during resize.
-            self._destroy_optix_denoiser()
+            self._destroy_denoisers()
             self.width = width
             self.height = height
             self.camera.set_aspect_ratio(width, height)
@@ -1195,7 +1252,7 @@ class Renderer:
         """Wait for rendering and release reconstruction resources."""
         wp.synchronize_stream(self._render_stream)
         self._optix_graph_warmed = False
-        self._destroy_optix_denoiser()
+        self._destroy_denoisers()
         # Close explicitly rather than relying on refcounting: other objects
         # (e.g. a UsdScene handle held by the caller) may still reference the scene.
         if self._pipeline is not None:

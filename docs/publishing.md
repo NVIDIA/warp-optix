@@ -96,6 +96,29 @@ Use an unused version for the next release, for example 0.2.1 or 0.2.1a1.
 7. After the first successful Trusted Publishing release, revoke the temporary
    account-wide token used for the initial manual upload.
 
+## DLSS in released wheels
+
+Wheels are built with DLSS (`WARP_OPTIX_ENABLE_DLSS` defaults to on) and
+distributed under the existing NVIDIA RTX SDKs License. The DLSS SDK portions
+are confined to `warp_optix/_dlss`; `warp_optix/_ext` and the Python code
+contain none. Describe the license as covering `_dlss`, never as applying
+only when DLSS is used: warp-optix makes no statement about whether the RTX
+SDKs License terms apply when DLSS is not used. For each release:
+
+1. Notify NVIDIA of the release before it ships, as the RTX SDK supplement
+   (section 4) requires: https://developer.nvidia.com/sw-notification.
+2. Ask NVIDIA DevTech for an NVIDIA Application ID and, if granted, use it
+   instead of the default project ID in `src/dlss.cpp`.
+3. The wheel build checks that each wheel contains `warp_optix/_dlss` and
+   `warp_optix/licenses/NVIDIA_RTX_SDKs_LICENSE.txt`, and that its metadata
+   carries the same license, `THIRD_PARTY_NOTICES.txt`, and
+   `LicenseRef-NVIDIA-RTX-SDK`.
+4. When updating the DLSS SDK, have any change to its license reviewed before
+   updating `licenses/NVIDIA_RTX_SDKs_LICENSE.txt`; the build fails while the
+   SDK's license differs from that copy.
+
+License questions go to nvidia-rtx-license-questions@nvidia.com.
+
 ## Troubleshooting
 
 - No **Settings** or environment controls: ask a repository administrator to do

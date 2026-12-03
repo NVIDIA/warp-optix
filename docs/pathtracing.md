@@ -26,6 +26,7 @@ api.set_denoiser("optix", optix_upscale=False)  # Native-resolution denoising.
 ```
 
 The default `denoiser="auto"` selects OptiX, with raw rendering as a fallback.
+DLSS Ray Reconstruction is opt-in and is never selected by `"auto"`.
 Explicit `"optix"` selection requires successful initialization; `"none"`
 disables denoising. Inspect `active_denoiser` and `denoiser_error` for the active
 backend and fallback diagnostics.
@@ -56,6 +57,92 @@ denoiser.close()
 The supplemental extension adds the temporal models and guide-layer fields
 to the PyOptiX dependency's denoiser bindings. `OptixDenoiser` takes `device=`/`stream=` like other
 constructors and uses that device's implicit OptiX context.
+
+## DLSS Ray Reconstruction
+
+DLSS Ray Reconstruction (RR) denoises and, in its upscaling quality modes,
+reconstructs a lower-resolution render at the output resolution. It requires an
+NVIDIA RTX GPU and driver R620 or newer, which ships the RR runtime;
+warp-optix distributes no DLSS binary. Published wheels include DLSS support in
+the extension module `warp_optix/_dlss` (see [DLSS licensing](#dlss-licensing)).
+Source builds fetch the pinned, SHA-256-verified SDK headers into the
+git-ignored `third_party/`; set `DLSS_ROOT` to use a local SDK, or
+`WARP_OPTIX_ENABLE_DLSS=OFF` to build without `_dlss`.
+
+```python
+from warp_optix.pathtracing import PathTracer, dlss_rr_requirements
+
+print(dlss_rr_requirements())  # {'supported': True, ...} or a 'reason' (e.g. driver older than R620)
+api = PathTracer(denoiser="dlss", dlss_quality="balanced")
+```
+
+`dlss_quality` defaults to `"balanced"`. Other modes are `"dlaa"` (denoise
+at full resolution), `"max_quality"`, `"max_perf"`, or `"ultra_performance"`; the
+upscaling modes render at the size NGX recommends for the output and
+reconstruct to full resolution. The model preset defaults to `F` (the DLSS 4.5
+transformer model). Without a DLSS build or on older drivers, selecting `"dlss"`
+raises, and `dlss_rr_requirements()` reports why.
+
+Custom renderers use `DlssDenoiser` directly. It needs every guide of
+`DenoiserInputs`, including linear `depth` and `specular_albedo`, plus the
+camera's world-to-view and view-to-clip matrices and the frame's jitter:
+
+```python
+from warp_optix.pathtracing import DenoiserInputs, DlssDenoiser
+
+render_size = DlssDenoiser.optimal_render_size((1920, 1080), "balanced")
+denoiser = DlssDenoiser(*render_size, output_size=(1920, 1080), quality="balanced", stream=stream)
+output = denoiser.apply(inputs, view_matrix=view, projection_matrix=proj, jitter=(jx, jy), reset=False)
+denoiser.close()
+```
+
+RR is a large transformer model, and its cost depends strongly on the GPU
+generation. Measured for the reconstruction step alone at 1920x1080 output on an
+RTX 3080 Laptop GPU (Ampere): about 60 ms per frame in DLAA mode and 24 ms in
+balanced mode. Newer GPUs run the model much faster.
+
+By default warp-optix identifies itself to NGX with its own project ID, shared
+by every application built on it. Applications that enable DLSS should register
+their own GUID before creating a DLSS denoiser:
+
+```python
+from warp_optix.pathtracing import set_dlss_project_id
+
+set_dlss_project_id("a0f57b54-1daf-4934-90ae-c4035c19df04")  # your app's fixed GUID
+```
+
+`feature_search_path` (on `DlssDenoiser` and `dlss_rr_requirements`) names a
+folder with an application-supplied `nvngx_dlssd` library that takes precedence
+over the driver's runtime. Distributing that library is governed by your own
+DLSS SDK license, and its NVIDIA signature must stay intact.
+
+### DLSS licensing
+
+The DLSS SDK is licensed under the
+[NVIDIA RTX SDKs License](../licenses/NVIDIA_RTX_SDKs_LICENSE.txt), not
+Apache-2.0 or BSD-3-Clause. The SDK portions in warp-optix are confined to the
+extension module `warp_optix/_dlss`, which is licensed under that license. Every
+wheel includes the license as `warp_optix/licenses/NVIDIA_RTX_SDKs_LICENSE.txt`
+and in its package metadata, together with `THIRD_PARTY_NOTICES.txt`. Building
+from source with DLSS (the default) means using the SDK and accepting its
+license. Among other terms, the SDK:
+
+- is licensed for systems with NVIDIA GPUs only;
+- may be deployed in a cloud service only on systems that consume NVIDIA vGPU
+  software;
+- may not be used where its failure could cause personal injury, death, or
+  catastrophic loss (for example avionics, navigation, military, medical, or
+  life-support applications) without a separate agreement with NVIDIA.
+
+If you distribute an application that includes warp-optix, review the license
+for your obligations; among them, it requires notifying NVIDIA before the
+commercial release of an application that integrates the SDK
+(https://developer.nvidia.com/sw-notification) and crediting NVIDIA DLSS in its
+about box or credits, if it has one. See `THIRD_PARTY_NOTICES.txt`; license
+questions go to nvidia-rtx-license-questions@nvidia.com.
+
+NVIDIA, DLSS, and DLSS-RR are trademarks and/or registered trademarks of NVIDIA
+Corporation in the U.S. and other countries.
 
 ## Interactive viewer features
 
