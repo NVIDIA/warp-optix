@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// PyOptiX 9.1.2 binds no sphere build input, so sphere structures are sized and built here.
+// PyOptiX 9.1.4 binds no sphere build input, so sphere structures are sized and built here.
 // Included by extension.cpp: reuses its checked PyOptiX context bridge and OptiX table.
 struct SphereArray {
     uintptr_t centers = 0;
@@ -48,12 +48,12 @@ OptixAccelBuildOptions sphere_build_options(unsigned int buildFlags, unsigned in
 }
 } // namespace
 
-inline void bind_spheres(py::module_& m) {
-    py::class_<SphereArray>(m, "SphereArray")
-        .def(py::init<uintptr_t, uintptr_t, unsigned int, bool, unsigned int>(), py::arg("centers"), py::arg("radii"),
-             py::arg("count"), py::arg("singleRadius") = false,
-             py::arg("flags") = static_cast<unsigned int>(OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT))
-        .def_readonly("count", &SphereArray::count);
+inline void bind_spheres(nb::module_& m) {
+    nb::class_<SphereArray>(m, "SphereArray")
+        .def(nb::init<uintptr_t, uintptr_t, unsigned int, bool, unsigned int>(), nb::arg("centers"), nb::arg("radii"),
+             nb::arg("count"), nb::arg("singleRadius") = false,
+             nb::arg("flags") = static_cast<unsigned int>(OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT))
+        .def_ro("count", &SphereArray::count);
     m.attr("PRIMITIVE_TYPE_SPHERE") = static_cast<unsigned int>(OPTIX_PRIMITIVE_TYPE_SPHERE);
     m.attr("PRIMITIVE_TYPE_FLAGS_SPHERE") = static_cast<unsigned int>(OPTIX_PRIMITIVE_TYPE_FLAGS_SPHERE);
 
@@ -68,9 +68,9 @@ inline void bind_spheres(py::module_& m) {
             OptixAccelBufferSizes sizes{};
             PYOPTIX_CHECK(optixAccelComputeMemoryUsage(context.deviceContext, &options, native.data(),
                                                        static_cast<unsigned int>(native.size()), &sizes));
-            return py::make_tuple(sizes.outputSizeInBytes, sizes.tempSizeInBytes, sizes.tempUpdateSizeInBytes);
+            return nb::make_tuple(sizes.outputSizeInBytes, sizes.tempSizeInBytes, sizes.tempUpdateSizeInBytes);
         },
-        py::arg("context"), py::arg("buildFlags"), py::arg("operation"), py::arg("inputs"));
+        nb::arg("context"), nb::arg("buildFlags"), nb::arg("operation"), nb::arg("inputs"));
     m.def(
         "sphereAccelBuild",
         [](const pyoptix::DeviceContext& context, uintptr_t stream, unsigned int buildFlags, unsigned int operation,
@@ -88,6 +88,6 @@ inline void bind_spheres(py::module_& m) {
                                           compactedSize ? 1u : 0u));
             return static_cast<uintptr_t>(handle);
         },
-        py::arg("context"), py::arg("stream"), py::arg("buildFlags"), py::arg("operation"), py::arg("inputs"),
-        py::arg("temp"), py::arg("tempSize"), py::arg("output"), py::arg("outputSize"), py::arg("compactedSize") = 0);
+        nb::arg("context"), nb::arg("stream"), nb::arg("buildFlags"), nb::arg("operation"), nb::arg("inputs"),
+        nb::arg("temp"), nb::arg("tempSize"), nb::arg("output"), nb::arg("outputSize"), nb::arg("compactedSize") = 0);
 }

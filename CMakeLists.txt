@@ -3,7 +3,7 @@
 # Use of this source code is governed by a BSD-style
 # license that can be found in LICENSE.txt.
 
-cmake_minimum_required(VERSION 3.17...3.31)
+cmake_minimum_required(VERSION 3.26...3.31)
 
 # Use scikit-build-core provided project name and version
 project(
@@ -13,11 +13,15 @@ project(
 )
 
 #------------------------------------------------------------------------------
-# Python and pybind11
+# Python and nanobind
 #------------------------------------------------------------------------------
 
-find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
-find_package(pybind11 CONFIG REQUIRED)
+# The extension targets the stable ABI of Python 3.12 (wheel.py-api in
+# pyproject.toml), like PyOptiX. nanobind builds a stable ABI extension only if
+# Development.SABIModule is found, and otherwise silently falls back to a
+# version-specific one.
+find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module Development.SABIModule)
+find_package(nanobind CONFIG REQUIRED)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -88,16 +92,15 @@ message(STATUS "Using cuda.h from: ${WARP_OPTIX_CUDA_INCLUDE_DIR}")
 # Main build
 #------------------------------------------------------------------------------
 
-python_add_library(_ext MODULE src/extension.cpp WITH_SOABI)
-set_target_properties(_ext PROPERTIES
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON
-)
+# STABLE_ABI builds one extension file for every Python 3.12 or newer. NB_STATIC
+# builds the nanobind runtime into the module, as PyOptiX does. Its objects reach
+# this extension through nanobind's shared type registry, so both must be built
+# with compatible nanobind versions (see the nanobind pin in pyproject.toml).
+nanobind_add_module(_ext STABLE_ABI NB_STATIC src/extension.cpp)
 
 target_include_directories(_ext SYSTEM PRIVATE "${WARP_OPTIX_CUDA_INCLUDE_DIR}")
 target_link_libraries(_ext PRIVATE
     OptiX::OptiX
-    pybind11::headers
     ${CMAKE_DL_LIBS}
 )
 

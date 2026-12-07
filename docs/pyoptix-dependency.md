@@ -1,9 +1,12 @@
 # Maintaining the PyOptiX dependency
 
-`pyproject.toml` pins `pyoptix==9.1.2`, which wraps OptiX SDK 9.1.0 and
-publishes manylinux_2_28 and Windows wheels built with pybind11 3.x. PyOptiX owns the standard native types,
-contexts, geometry, pipelines, launches, and denoisers. The warp-optix
-extension supplies supplemental bindings.
+`pyproject.toml` pins `pyoptix==9.1.4`, which wraps OptiX SDK 9.1.0 and
+publishes stable ABI (`cp312-abi3`) manylinux_2_28 and Windows wheels built with
+nanobind. PyOptiX owns the standard native types, contexts, geometry, pipelines,
+launches, and denoisers. The warp-optix extension supplies supplemental
+bindings. Like PyOptiX, it is a nanobind `STABLE_ABI NB_STATIC` module built for
+the stable ABI of Python 3.12, so one wheel per platform serves Python 3.12 and
+every newer version.
 
 CMake downloads the OptiX headers as an archive of the immutable
 `NVIDIA/optix-dev` commit behind the `v9.1.0` tag and verifies its SHA512. It then
@@ -22,28 +25,44 @@ import check catches dependency binaries built with different headers.
 
 `src/extension.cpp` registers only additional cooperative-vector types
 and operations. `_src/backend.py` composes these with the dependency without
-modifying the `optix` module: importing this package leaves PyOptiX's module
-and types exactly as they were. Upstream 9.1.2 gaps are handled locally:
+replacing anything in the `optix` module. Upstream 9.1.4 gaps are handled locally:
 `native.moduleCreate`/`native.builtinISModuleGet` forward the module compile
 metadata that upstream `ModuleCompileOptions.sync()` drops, the pipeline sets
 `ProgramGroupDesc.callablesModuleCC` after construction, the OptiX denoiser
 uses private extension helpers for the unbound temporal denoiser fields, and
 cooperative-vector operations are module functions that take the context.
 
+PyOptiX's enums declare only part of each OptiX 9.1 enumeration, and nanobind,
+unlike pybind11, refuses to convert a value its enum does not declare. At import,
+`_ext.add_missing_enum_values` therefore declares the values warp-optix passes to
+PyOptiX (the Catmull-Rom, Bézier, flat quadratic, ROCAPS and sphere primitive
+types, the primitive type flags of the non-ROCAPS ones,
+`GEOMETRY_FLAG_DISABLE_TRIANGLE_FACE_CULLING`, the
+`FLOAT2` and internal-guide-layer pixel formats, and the temporal and upscaling
+denoiser models) as members of PyOptiX's own enum types. This is the only
+change importing warp-optix makes to the `optix` module. Members use their full C
+names, such as `OPTIX_PIXEL_FORMAT_FLOAT2`, because PyOptiX 9.1.4 already declares
+`DENOISER_MODEL_KIND_TEMPORAL` and `DENOISER_MODEL_KIND_TEMPORAL_AOV` with the
+value of the AOV model. Values PyOptiX already declares are skipped, so a future
+PyOptiX that declares them makes the step a no-op.
+
 The dependency does not expose native handles or a C interface.
-`src/pyoptix_compat.h` contains four upstream wrapper definitions
-for cross-module pybind11 casts. These are private ABI, not a general plugin
-interface. The package checks the dependency version and the extension checks
-registered type identities and sizes before accessing objects. Different
-pybind11 major versions or incompatible C++ ABIs fail with an import error.
-Current source builds use pybind11 3.x. A public borrowed-handle/capsule API
-upstream would allow the private wrapper bridge to be removed.
+`src/pyoptix_compat.h` mirrors the layout of five upstream wrapper types for
+cross-module nanobind casts. These are private ABI, not a general plugin
+interface. nanobind shares registered types only between modules built with
+compatible nanobind versions, so the `nanobind` build requirement is pinned and
+must stay compatible with the nanobind that built the pinned PyOptiX wheels. The
+package checks the dependency version and the extension checks registered type
+identities and sizes and a field layout before accessing objects; an
+incompatible nanobind or C++ ABI fails with an import error. A public
+borrowed-handle/capsule API upstream would allow the private wrapper bridge to be
+removed, and complete enums upstream would allow the enum step to be removed.
 
 When updating PyOptiX:
 
-1. Compare those four wrapper definitions with the released dependency and
-   align the pinned version, OptiX headers, and supported build ABI.
-2. Remove supplemental operations or repairs that upstream now provides.
+1. Compare the mirrored wrapper definitions with the released dependency and
+   align the pinned version, OptiX headers, and the nanobind build requirement.
+2. Remove supplemental operations, enum values, or repairs that upstream now provides.
 3. Run `python -m pytest warp_optix/tests`, build the wheel, and test
    clean wheel and editable installs.
 4. Verify both import orders, upstream type identity, module metadata,

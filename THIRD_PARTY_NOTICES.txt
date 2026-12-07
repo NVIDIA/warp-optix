@@ -16,19 +16,27 @@ alongside the headers. The headers remain under NVIDIA SDK terms, not Apache-2.0
 Redistribution of these unmodified headers in the public warp-optix pip package
 has been approved.
 
-pybind11
+nanobind
 --------
-https://github.com/pybind/pybind11
-Build requirement: >=3.0,<4. License: BSD-3-Clause.
-Copyright (c) 2016 Wenzel Jakob <wenzel.jakob@epfl.ch>, All rights reserved.
-Header code is incorporated into the compiled extension. See the complete
-upstream license and additional notices in licenses/pybind11-LICENSE.txt
-(copied from v3.0.1; verify against the resolved version for each release).
+https://github.com/wjakob/nanobind
+Build requirement: ==3.1.0. License: BSD-3-Clause.
+Copyright (c) 2022 Wenzel Jakob <wenzel.jakob@epfl.ch>, All rights reserved.
+The nanobind runtime and header code are compiled into the extension.
+See the complete upstream license in licenses/nanobind-LICENSE.txt
+(copied from v3.1.0; verify against the resolved version for each release).
+
+robin-map (bundled with nanobind)
+---------------------------------
+https://github.com/Tessil/robin-map
+License: MIT. Copyright (c) 2017 Thibaut Goetghebuer-Planchon.
+Header code is compiled into the extension as part of the nanobind runtime.
+See the complete upstream license in licenses/robin_map-LICENSE.txt
+(copied from nanobind v3.1.0's ext/robin_map).
 
 otk-pyoptix / PyOptiX
 --------------------
 https://github.com/NVIDIA/otk-pyoptix
-Runtime dependency: pyoptix==9.1.1. License: BSD-3-Clause.
+Runtime dependency: pyoptix==9.1.4. License: BSD-3-Clause.
 Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
 warp-optix depends on the separately installed PyOptiX package for standard
 bindings. src/extension.cpp contains supplemental bindings derived from
