@@ -112,14 +112,14 @@ inline void bind_clusters(nb::module_& m) {
         .value("CLUSTER_ACCEL_BUILD_MODE_EXPLICIT_DESTINATIONS", OPTIX_CLUSTER_ACCEL_BUILD_MODE_EXPLICIT_DESTINATIONS)
         .value("CLUSTER_ACCEL_BUILD_MODE_GET_SIZES", OPTIX_CLUSTER_ACCEL_BUILD_MODE_GET_SIZES)
         .export_values();
-    nb::enum_<OptixClusterAccelBuildFlags>(m, "ClusterAccelBuildFlags", nb::is_arithmetic())
+    nb::enum_<OptixClusterAccelBuildFlags>(m, "ClusterAccelBuildFlags", nb::is_arithmetic(), nb::is_flag())
         .value("CLUSTER_ACCEL_BUILD_FLAG_NONE", OPTIX_CLUSTER_ACCEL_BUILD_FLAG_NONE)
         .value("CLUSTER_ACCEL_BUILD_FLAG_PREFER_FAST_TRACE", OPTIX_CLUSTER_ACCEL_BUILD_FLAG_PREFER_FAST_TRACE)
         .value("CLUSTER_ACCEL_BUILD_FLAG_PREFER_FAST_BUILD", OPTIX_CLUSTER_ACCEL_BUILD_FLAG_PREFER_FAST_BUILD)
         .value("CLUSTER_ACCEL_BUILD_FLAG_ALLOW_OPACITY_MICROMAPS",
                OPTIX_CLUSTER_ACCEL_BUILD_FLAG_ALLOW_OPACITY_MICROMAPS)
         .export_values();
-    nb::enum_<OptixClusterAccelPrimitiveFlags>(m, "ClusterAccelPrimitiveFlags", nb::is_arithmetic())
+    nb::enum_<OptixClusterAccelPrimitiveFlags>(m, "ClusterAccelPrimitiveFlags", nb::is_arithmetic(), nb::is_flag())
         .value("CLUSTER_ACCEL_PRIMITIVE_FLAG_NONE", OPTIX_CLUSTER_ACCEL_PRIMITIVE_FLAG_NONE)
         .value("CLUSTER_ACCEL_PRIMITIVE_FLAG_DISABLE_TRIANGLE_FACE_CULLING",
                OPTIX_CLUSTER_ACCEL_PRIMITIVE_FLAG_DISABLE_TRIANGLE_FACE_CULLING)
