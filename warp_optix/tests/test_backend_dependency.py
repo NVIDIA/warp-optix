@@ -54,6 +54,7 @@ ADDED_ENUM_VALUES = {
         "OPTIX_PRIMITIVE_TYPE_ROUND_CATMULLROM_ROCAPS",
         "OPTIX_PRIMITIVE_TYPE_ROUND_CUBIC_BEZIER_ROCAPS",
     },
+    # PyOptiX 9.1.4 spells this enum "PmitiveTypeFlags"; there is no PrimitiveTypeFlags.
     "PmitiveTypeFlags": {
         "OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CATMULLROM",
         "OPTIX_PRIMITIVE_TYPE_FLAGS_FLAT_QUADRATIC_BSPLINE",
