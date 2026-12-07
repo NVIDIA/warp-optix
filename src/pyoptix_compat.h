@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #pragma once
 
-// PyOptiX 9.1.4 does not export native handles or a C API. These mirrors of
+// PyOptiX 9.1.5 does not export native handles or a C API. These mirrors of
 // its upstream wrapper definitions provide a deliberately version-pinned
 // nanobind bridge. No PyOptiX types are registered by our extension: objects
 // are only ever created by PyOptiX and accessed here by reference. Only the

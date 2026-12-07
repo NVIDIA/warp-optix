@@ -127,7 +127,7 @@ inline void bind_clusters(nb::module_& m) {
                OPTIX_CLUSTER_ACCEL_PRIMITIVE_FLAG_REQUIRE_SINGLE_ANYHIT_CALL)
         .value("CLUSTER_ACCEL_PRIMITIVE_FLAG_DISABLE_ANYHIT", OPTIX_CLUSTER_ACCEL_PRIMITIVE_FLAG_DISABLE_ANYHIT)
         .export_values();
-    // PyOptiX 9.1.4 lacks this geometry flag; add_missing_enum_values adds it to its GeometryFlags enum.
+    // PyOptiX 9.1.5 lacks this geometry flag; add_missing_enum_values adds it to its GeometryFlags enum.
     m.attr("GEOMETRY_FLAG_DISABLE_TRIANGLE_FACE_CULLING") =
         static_cast<unsigned int>(OPTIX_GEOMETRY_FLAG_DISABLE_TRIANGLE_FACE_CULLING);
 

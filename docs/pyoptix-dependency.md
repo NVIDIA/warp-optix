@@ -1,6 +1,6 @@
 # Maintaining the PyOptiX dependency
 
-`pyproject.toml` pins `pyoptix==9.1.4`, which wraps OptiX SDK 9.1.0 and
+`pyproject.toml` pins `pyoptix==9.1.5`, which wraps OptiX SDK 9.1.0 and
 publishes stable ABI (`cp312-abi3`) manylinux_2_28 and Windows wheels built with
 nanobind. PyOptiX owns the standard native types, contexts, geometry, pipelines,
 launches, and denoisers. The warp-optix extension supplies supplemental
@@ -25,7 +25,7 @@ import check catches dependency binaries built with different headers.
 
 `src/extension.cpp` registers only additional cooperative-vector types
 and operations. `_src/backend.py` composes these with the dependency without
-replacing anything in the `optix` module. Upstream 9.1.4 gaps are handled locally:
+replacing anything in the `optix` module. Upstream 9.1.5 gaps are handled locally:
 `native.moduleCreate`/`native.builtinISModuleGet` forward the module compile
 metadata that upstream `ModuleCompileOptions.sync()` drops, the pipeline sets
 `ProgramGroupDesc.callablesModuleCC` after construction, the OptiX denoiser
@@ -41,7 +41,7 @@ types, the primitive type flags of the non-ROCAPS ones,
 `FLOAT2` and internal-guide-layer pixel formats, and the temporal and upscaling
 denoiser models) as members of PyOptiX's own enum types. This is the only
 change importing warp-optix makes to the `optix` module. Members use their full C
-names, such as `OPTIX_PIXEL_FORMAT_FLOAT2`, because PyOptiX 9.1.4 already declares
+names, such as `OPTIX_PIXEL_FORMAT_FLOAT2`, because PyOptiX 9.1.5 already declares
 `DENOISER_MODEL_KIND_TEMPORAL` and `DENOISER_MODEL_KIND_TEMPORAL_AOV` with the
 value of the AOV model. Values PyOptiX already declares are skipped, so a future
 PyOptiX that declares them makes the step a no-op.

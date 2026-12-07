@@ -189,18 +189,18 @@ template <typename T> void require_upstream_type(nb::handle cls) {
     // registry, which only links modules built with compatible nanobind ABIs.
     const nb::handle registered = nb::type<T>();
     if (!registered.is_valid() || !registered.is(cls) || nb::type_size(registered) != sizeof(T)) {
-        throw nb::import_error("warp-optix requires ABI-compatible pyoptix 9.1.4 bindings. "
+        throw nb::import_error("warp-optix requires ABI-compatible pyoptix 9.1.5 bindings. "
                                "Rebuild pyoptix and warp-optix using compatible nanobind versions and C++ ABIs.");
     }
 }
 
 // PyOptiX declares only part of each OptiX 9.1 enumeration, and nanobind converts
 // only declared members. Add the values warp-optix passes to PyOptiX under their
-// full C names, which no upstream member uses: PyOptiX 9.1.4 already declares
+// full C names, which no upstream member uses: PyOptiX 9.1.5 already declares
 // DENOISER_MODEL_KIND_TEMPORAL_AOV, but with the value of the AOV model.
 template <typename E> void add_enum_value(nb::handle cls, const char* name, E value) {
     if (!nb::type<E>().is(cls))
-        throw nb::import_error("warp-optix requires the pyoptix 9.1.4 enumerations.");
+        throw nb::import_error("warp-optix requires the pyoptix 9.1.5 enumerations.");
     const nb::int_ key(static_cast<int64_t>(value));
     if (nb::borrow<nb::dict>(cls.attr("_value2member_map_")).contains(key))
         return;
@@ -221,11 +221,10 @@ void add_missing_enum_values(nb::module_ upstream) {
     WARP_OPTIX_ADD("PrimitiveType", OPTIX_PRIMITIVE_TYPE_ROUND_CUBIC_BSPLINE_ROCAPS);
     WARP_OPTIX_ADD("PrimitiveType", OPTIX_PRIMITIVE_TYPE_ROUND_CATMULLROM_ROCAPS);
     WARP_OPTIX_ADD("PrimitiveType", OPTIX_PRIMITIVE_TYPE_ROUND_CUBIC_BEZIER_ROCAPS);
-    // PyOptiX 9.1.4 spells this enum "PmitiveTypeFlags"; there is no PrimitiveTypeFlags.
-    WARP_OPTIX_ADD("PmitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CATMULLROM);
-    WARP_OPTIX_ADD("PmitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_FLAT_QUADRATIC_BSPLINE);
-    WARP_OPTIX_ADD("PmitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CUBIC_BEZIER);
-    WARP_OPTIX_ADD("PmitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_SPHERE);
+    WARP_OPTIX_ADD("PrimitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CATMULLROM);
+    WARP_OPTIX_ADD("PrimitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_FLAT_QUADRATIC_BSPLINE);
+    WARP_OPTIX_ADD("PrimitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CUBIC_BEZIER);
+    WARP_OPTIX_ADD("PrimitiveTypeFlags", OPTIX_PRIMITIVE_TYPE_FLAGS_SPHERE);
     WARP_OPTIX_ADD("PixelFormat", OPTIX_PIXEL_FORMAT_FLOAT2);
     WARP_OPTIX_ADD("PixelFormat", OPTIX_PIXEL_FORMAT_INTERNAL_GUIDE_LAYER);
     WARP_OPTIX_ADD("DenoiserModelKind", OPTIX_DENOISER_MODEL_KIND_TEMPORAL);
@@ -236,7 +235,7 @@ void add_missing_enum_values(nb::module_ upstream) {
 }
 
 void sync_module_options(pyoptix::ModuleCompileOptions& options) {
-    // Upstream 9.1.4's sync() returns before forwarding this metadata.
+    // Upstream 9.1.5's sync() returns before forwarding this metadata.
     options.boundValues.clear();
     options.boundValues.reserve(options.pyboundValues.size());
     for (auto& value : options.pyboundValues) {
@@ -282,7 +281,7 @@ void validate_pyoptix_bindings(nb::module_ upstream) {
                                                                nb::arg("pipelineLaunchParamsVariableName") = "probe");
     const auto& options = nb::cast<const pyoptix::PipelineCompileOptions&>(probe);
     if (options.pipelineLaunchParamsVariableName != "probe" || options.options.numPayloadValues != 5) {
-        throw nb::import_error("warp-optix requires the pyoptix 9.1.4 PipelineCompileOptions layout.");
+        throw nb::import_error("warp-optix requires the pyoptix 9.1.5 PipelineCompileOptions layout.");
     }
 }
 
@@ -311,7 +310,7 @@ NB_MODULE(_ext, m) {
           nb::arg("inputLayers"), nb::arg("inputNetworks"), nb::arg("outputLayers"), nb::arg("outputNetworks"),
           nb::arg("inputNetworkStrideInBytes") = 0u, nb::arg("outputNetworkStrideInBytes") = 0u,
           nb::arg("numNetworks") = 1u);
-    // PyOptiX 9.1.4 does not bind these temporal-denoiser fields.
+    // PyOptiX 9.1.5 does not bind these temporal-denoiser fields.
     m.def("set_internal_guide_layers",
           [](OptixDenoiserGuideLayer& guides, const OptixImage2D& previousOutput, const OptixImage2D& output) {
               guides.previousOutputInternalGuideLayer = previousOutput;

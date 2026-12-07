@@ -40,7 +40,7 @@ def test_optix_header_lookup_falls_back_to_the_installed_package(monkeypatch, tm
     assert Path(native.get_optix_include_dir()) == include
 
 
-# PyOptiX 9.1.4 omits these OptiX 9.1 values from its enums, and nanobind refuses
+# PyOptiX 9.1.5 omits these OptiX 9.1 values from its enums, and nanobind refuses
 # to convert undeclared values, so importing warp-optix declares them.
 ADDED_ENUM_VALUES = {
     "GeometryFlags": {"OPTIX_GEOMETRY_FLAG_DISABLE_TRIANGLE_FACE_CULLING"},
@@ -54,8 +54,7 @@ ADDED_ENUM_VALUES = {
         "OPTIX_PRIMITIVE_TYPE_ROUND_CATMULLROM_ROCAPS",
         "OPTIX_PRIMITIVE_TYPE_ROUND_CUBIC_BEZIER_ROCAPS",
     },
-    # PyOptiX 9.1.4 spells this enum "PmitiveTypeFlags"; there is no PrimitiveTypeFlags.
-    "PmitiveTypeFlags": {
+    "PrimitiveTypeFlags": {
         "OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CATMULLROM",
         "OPTIX_PRIMITIVE_TYPE_FLAGS_FLAT_QUADRATIC_BSPLINE",
         "OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CUBIC_BEZIER",
@@ -100,7 +99,7 @@ for name, (value, members) in before.items():
     assert after[name][0] is value, name
     if members is not None:
         new = after[name][1].keys() - members.keys()
-        assert new == added.get(name, set()), (name, sorted(new))
+        assert new == added.get(value.__name__, set()), (name, sorted(new))
         assert members.keys() <= after[name][1].keys(), (name, sorted(members.keys() - after[name][1].keys()))
         for member, attribute in members.items():
             assert after[name][1][member] is attribute, (name, member)
@@ -132,7 +131,7 @@ def test_enum_registration_rejects_foreign_enum_types():
     other = ModuleType("incompatible_optix")
     other.__dict__.update(optix.__dict__)
     other.PixelFormat = optix.GeometryFlags
-    with pytest.raises(ImportError, match="pyoptix 9.1.4 enumerations"):
+    with pytest.raises(ImportError, match="pyoptix 9.1.5 enumerations"):
         _ext.add_missing_enum_values(other)
 
 
@@ -140,7 +139,7 @@ def test_native_validator_rejects_other_abi_and_sdk():
     other_abi = ModuleType("incompatible_optix")
     other_abi.__dict__.update(optix.__dict__)
     other_abi.DeviceContext = type("DifferentContext", (), {})
-    with pytest.raises(ImportError, match="ABI-compatible pyoptix 9.1.4"):
+    with pytest.raises(ImportError, match="ABI-compatible pyoptix 9.1.5"):
         _ext.validate_pyoptix_bindings(other_abi)
     other_sdk = ModuleType("incompatible_optix")
     other_sdk.__dict__.update(optix.__dict__)
@@ -152,9 +151,9 @@ def test_native_validator_rejects_other_abi_and_sdk():
 def test_loading_rejects_other_dependency_version_and_sdk_before_validating(monkeypatch):
     backend = import_module("warp_optix._src.backend")
     monkeypatch.setattr(backend, "version", lambda name: "9.2.0")
-    with pytest.raises(ImportError, match="requires pyoptix==9.1.4"):
+    with pytest.raises(ImportError, match="requires pyoptix==9.1.5"):
         backend._load_backend()
-    monkeypatch.setattr(backend, "version", lambda name: "9.1.4")
+    monkeypatch.setattr(backend, "version", lambda name: "9.1.5")
 
     def validate(upstream):
         raise AssertionError("Bindings validated before checking SDK versions")

@@ -660,13 +660,13 @@ wheels = [
 
 [[package]]
 name = "pyoptix"
-version = "9.1.4"
+version = "9.1.5"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/54/68/849a0ef12e72be3392eb86231c6599395b29ddd63b6c6c2a6694c965fe6e/pyoptix-9.1.4.tar.gz", hash = "sha256:60f511bc77a0e21f095031f3388352ddccb00986211b058c3d331f36c6e3853e", size = 8942860, upload-time = "2026-12-03T21:17:30.829Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/09/d6/6e24184e59e42e3bd8b0a43473e94866d1c9967119bc162a2f33fe5fead4/pyoptix-9.1.5.tar.gz", hash = "sha256:31785294f332505883c208f027e2004e5e0773f91736d09f7b389e38fafd80a6", size = 8942927, upload-time = "2026-12-07T18:51:08.298Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1d/ea/985724b2b9a8c0b900ecb91cf876d70da140cf22b9b2394cb841714763ab/pyoptix-9.1.4-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:226b48416d2b5f43fa46a7069b0c1a24bfa564e3d0e3fa5a2b1b2f0ef1b65f67", size = 374478, upload-time = "2026-12-03T21:17:24.7Z" },
-    { url = "https://files.pythonhosted.org/packages/78/69/b78b1440f93e2b7feb9a2a0a7d67147ca19b9dc53620bd728c381050076a/pyoptix-9.1.4-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f4931e8a1c2b52728a486b7f9e45f702be64ab687c1ff992ce37fc2d89b41d36", size = 384415, upload-time = "2026-12-03T21:17:26.291Z" },
-    { url = "https://files.pythonhosted.org/packages/39/7c/5969db70c33fdff198cd6a1bb2fdd24ae0d734e299bf6474af1bb03319a4/pyoptix-9.1.4-cp312-abi3-win_amd64.whl", hash = "sha256:64d09adfbe8d0796926e9357a321bef6c120f0f702e364290a2f2f0a58d1c1e8", size = 231102, upload-time = "2026-12-03T21:17:28.968Z" },
+    { url = "https://files.pythonhosted.org/packages/df/24/cbf8ff81a0e220f2ffadd037c99527b1834e489936aba6ff2620be647051/pyoptix-9.1.5-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:da653fc6f350b959d2bd282304a5a64622678a33faaac304b8369225fffddc5d", size = 374686, upload-time = "2026-12-07T18:51:03.113Z" },
+    { url = "https://files.pythonhosted.org/packages/74/70/da2cd0212a479dc82cafb4d88a44d0a0d1d2aea656f7ac14696a60237530/pyoptix-9.1.5-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2ba67e8f47115ed417047282b7f7c17c8191fdf5d495332455203f2d788e8913", size = 384657, upload-time = "2026-12-07T18:51:04.7Z" },
+    { url = "https://files.pythonhosted.org/packages/68/77/34be6e5adc0695f07bd58ef1124f5d747941026d0747c4a36557d7af2ae6/pyoptix-9.1.5-cp312-abi3-win_amd64.whl", hash = "sha256:77203d1af3d5faeeedb1070a687ab4cf899744b5c2c6f2a53f1d38e14b01f834", size = 231318, upload-time = "2026-12-07T18:51:06.371Z" },
 ]
 
 [[package]]
@@ -903,7 +903,7 @@ requires-dist = [
     { name = "pillow", marker = "extra == 'pathtracing'", specifier = ">=9" },
     { name = "pyglet", marker = "extra == 'pathtracing'", specifier = ">=2.1,<3" },
     { name = "pyopengl", marker = "extra == 'ui'", specifier = ">=3.1" },
-    { name = "pyoptix", specifier = "==9.1.4" },
+    { name = "pyoptix", specifier = "==9.1.5" },
     { name = "usd-core", marker = "python_full_version < '3.14' and platform_machine != 'aarch64' and extra == 'usd'", specifier = ">=25.5,<26.5" },
     { name = "usd-exchange", marker = "python_full_version < '3.13' and platform_machine == 'aarch64' and extra == 'usd'", specifier = ">=2.2.0" },
     { name = "warp-lang", specifier = ">=1.17" },

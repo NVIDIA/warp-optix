@@ -33,8 +33,8 @@ def _get_optix_include_dir():
 
 
 def _load_backend():
-    if version("pyoptix") != "9.1.4":
-        raise ImportError("warp-optix requires pyoptix==9.1.4; reinstall its dependencies")
+    if version("pyoptix") != "9.1.5":
+        raise ImportError("warp-optix requires pyoptix==9.1.5; reinstall its dependencies")
     upstream = import_module("optix")
     upstream_sdk = tuple(upstream.version())
     extension_sdk = tuple(_extensions.optix_version())
@@ -49,7 +49,7 @@ def _load_backend():
     _extensions.validate_pyoptix_bindings(upstream)
     _extensions.add_missing_enum_values(upstream)
 
-    # PyOptiX 9.1.4 ignores module compile metadata. Repair it in these
+    # PyOptiX 9.1.5 ignores module compile metadata. Repair it in these
     # wrappers instead of patching the shared `optix` module.
     def module_create(context, moduleCompileOptions, pipelineCompileOptions, *args):
         _extensions.sync_module_options(moduleCompileOptions)
@@ -80,7 +80,7 @@ def _load_backend():
     # they remain accepted by upstream constructors and field setters.
     for prefix, enum in (
         ("GEOMETRY_FLAG_", upstream.GeometryFlags),
-        ("PRIMITIVE_TYPE_FLAGS_", upstream.PmitiveTypeFlags),
+        ("PRIMITIVE_TYPE_FLAGS_", upstream.PrimitiveTypeFlags),
         ("PRIMITIVE_TYPE_", upstream.PrimitiveType),
         ("PIXEL_FORMAT_", upstream.PixelFormat),
         ("DENOISER_MODEL_KIND_", upstream.DenoiserModelKind),
