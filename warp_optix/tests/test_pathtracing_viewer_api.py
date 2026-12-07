@@ -352,19 +352,29 @@ def test_resize_releases_old_denoiser_before_native_reallocation(monkeypatch):
     viewer._render_stream = object()
     viewer.frame_index = 9
     events = []
+    viewer._device = object()
+    viewer.denoiser = "none"
+    viewer._optix_denoiser = SimpleNamespace(close=lambda: events.append(("close_denoiser",)))
+    viewer._dlss_denoiser = None
     viewer.camera = SimpleNamespace(set_aspect_ratio=lambda width, height: events.append(("aspect", width, height)))
     viewer._tonemapper = SimpleNamespace(resize=lambda width, height: events.append(("tonemap", width, height)))
     viewer._sync_prev_camera_matrices_to_current = lambda: events.append(("camera",))
-    viewer._destroy_denoisers = lambda: events.append(("destroy_denoisers",))
-    viewer._init_denoiser = lambda: events.append(("init",))
+    viewer._set_render_resolution = lambda width, height: events.append(("render", width, height))
     monkeypatch.setattr(viewer_module.wp, "synchronize_stream", lambda stream: events.append(("sync",)))
 
     viewer.resize(3840, 2160)
 
     assert viewer.width == 3840
     assert viewer.height == 2160
-    assert events[:2] == [("sync",), ("destroy_denoisers",)]
-    assert events[-2:] == [("init",), ("tonemap", 3840, 2160)]
+    assert viewer.frame_index == 0
+    assert events == [
+        ("sync",),
+        ("aspect", 3840, 2160),
+        ("close_denoiser",),
+        ("camera",),
+        ("render", 3840, 2160),
+        ("tonemap", 3840, 2160),
+    ]
 
 
 def test_logged_instances_apply_up_axis_materials_and_frame_lifecycle():

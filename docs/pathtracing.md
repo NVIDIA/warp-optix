@@ -83,6 +83,10 @@ reconstruct to full resolution. The model preset defaults to `F` (the DLSS 4.5
 transformer model). Without a DLSS build or on older drivers, selecting `"dlss"`
 raises, and `dlss_rr_requirements()` reports why.
 
+If DLSS rejects a resize, the viewer renders at the requested size without
+denoising, reports the failure through `denoiser_error`, and retries DLSS on the
+next resize.
+
 Custom renderers use `DlssDenoiser` directly. It needs every guide of
 `DenoiserInputs`, including linear `depth` and `specular_albedo`, plus the
 camera's world-to-view and view-to-clip matrices and the frame's jitter:
@@ -90,8 +94,8 @@ camera's world-to-view and view-to-clip matrices and the frame's jitter:
 ```python
 from warp_optix.pathtracing import DenoiserInputs, DlssDenoiser
 
-render_size = DlssDenoiser.optimal_render_size((1920, 1080), "balanced")
-denoiser = DlssDenoiser(*render_size, output_size=(1920, 1080), quality="balanced", stream=stream)
+denoiser = DlssDenoiser(output_size=(1920, 1080), quality="balanced", stream=stream)
+render_size = denoiser.width, denoiser.height
 output = denoiser.apply(inputs, view_matrix=view, projection_matrix=proj, jitter=(jx, jy), reset=False)
 denoiser.close()
 ```
@@ -101,9 +105,10 @@ generation. Measured for the reconstruction step alone at 1920x1080 output on an
 RTX 3080 Laptop GPU (Ampere): about 60 ms per frame in DLAA mode and 24 ms in
 balanced mode. Newer GPUs run the model much faster.
 
-By default warp-optix identifies itself to NGX with its own project ID, shared
-by every application built on it. Applications that enable DLSS should register
-their own GUID before creating a DLSS denoiser:
+warp-optix keeps NGX initialized for the life of the process. By default it
+identifies itself to NGX with its own project ID, shared by every application
+built on it. Applications that enable DLSS should register their own GUID
+before creating a DLSS denoiser or querying the optimal render size:
 
 ```python
 from warp_optix.pathtracing import set_dlss_project_id
@@ -113,7 +118,8 @@ set_dlss_project_id("a0f57b54-1daf-4934-90ae-c4035c19df04")  # your app's fixed 
 
 `feature_search_path` (on `DlssDenoiser` and `dlss_rr_requirements`) names a
 folder with an application-supplied `nvngx_dlssd` library that takes precedence
-over the driver's runtime. Distributing that library is governed by your own
+over the driver's runtime. Pass this path when first initializing NGX.
+Distributing that library is governed by your own
 DLSS SDK license, and its NVIDIA signature must stay intact.
 
 ### DLSS licensing

@@ -381,13 +381,15 @@ class DlssDenoiser:
     under the NVIDIA RTX SDKs License (see THIRD_PARTY_NOTICES.txt).
 
     ``width``/``height`` are the render (input) size and ``output_size`` the
-    reconstructed size; pick the render size for a quality mode with
-    :meth:`optimal_render_size`. ``device``/``stream``: neither given uses the
-    current CUDA device and its current stream; only ``stream`` uses its device;
-    both must match. ``feature_search_path`` names a folder with an
+    reconstructed size. Omit both render dimensions and pass ``output_size``
+    to use the recommended render size for the quality mode. With neither
+    ``device`` nor ``stream`` given, the denoiser uses the current CUDA device
+    and its current stream. A supplied stream must match any supplied device.
+    ``feature_search_path`` names a folder with an
     application-supplied ``nvngx_dlssd`` library that takes precedence over the
     driver's; distributing that library is governed by your own DLSS SDK
-    license, and its NVIDIA signature must stay intact.
+    license, and its NVIDIA signature must stay intact. The feature search
+    path and logging settings are applied when the process first initializes NGX.
 
     Inputs are copied into owned CUDA textures. DLSS needs every guide of
     :class:`DenoiserInputs`, including ``depth`` (linear view depth) and
@@ -396,8 +398,8 @@ class DlssDenoiser:
 
     def __init__(
         self,
-        width: int,
-        height: int,
+        width: int | None = None,
+        height: int | None = None,
         *,
         output_size: tuple[int, int] | None = None,
         quality: str = "balanced",
@@ -414,8 +416,21 @@ class DlssDenoiser:
         self._output = None
         if not getattr(native, "DLSS_ENABLED", False):
             raise RuntimeError("warp-optix was built without DLSS; rebuild with WARP_OPTIX_ENABLE_DLSS=ON")
-        if width < 1 or height < 1:
-            raise ValueError("Denoiser input dimensions must be positive")
+        if width is None or height is None:
+            if width is not None or height is not None or output_size is None:
+                raise ValueError("Specify both render dimensions or provide only output_size")
+        else:
+            width, height = int(width), int(height)
+            if width < 1 or height < 1:
+                raise ValueError("Denoiser input dimensions must be positive")
+            if output_size is None:
+                output_size = (width, height)
+        self.output_width, self.output_height = map(int, output_size)
+        if min(self.output_width, self.output_height) < 1:
+            raise ValueError("Denoiser output dimensions must be positive")
+        if width is not None and height is not None and (self.output_width < width or self.output_height < height):
+            raise ValueError("output_size must be at least the render size")
+        quality_value = _dlss_quality(quality)
         if stream is not None:
             if device is not None and wp.get_device(device) != stream.device:
                 raise ValueError("Stream and device must be the same CUDA device")
@@ -423,11 +438,6 @@ class DlssDenoiser:
         else:
             self.stream = wp.get_stream(device if device is not None else "cuda")
         self.device = self.stream.device
-        self.width, self.height = int(width), int(height)
-        self.output_width, self.output_height = (int(v) for v in (output_size or (width, height)))
-        if self.output_width < self.width or self.output_height < self.height:
-            raise ValueError("output_size must be at least the render size")
-
         with wp.ScopedStream(self.stream):
             try:
                 self._context = native.DlssRRContext()
@@ -439,10 +449,15 @@ class DlssDenoiser:
                         "DLSS Ray Reconstruction is not available; the driver's built-in runtime "
                         "requires an NVIDIA driver R620 or newer"
                     )
+                if width is None:
+                    width, height = self._optimal_render_size(
+                        self._context, self.output_width, self.output_height, quality_value
+                    )
+                self.width, self.height = width, height
                 info = native.DlssRRInitInfo()
                 info.inputWidth, info.inputHeight = self.width, self.height
                 info.outputWidth, info.outputHeight = self.output_width, self.output_height
-                info.quality = _dlss_quality(quality)
+                info.quality = quality_value
                 info.preset = getattr(native.RayReconstructionHintRenderPreset, preset)
                 # Motion vectors exclude jitter and are given at render resolution;
                 # radiance is linear HDR and depth is linear view distance.
@@ -485,6 +500,19 @@ class DlssDenoiser:
                 raise
 
     @staticmethod
+    def _optimal_render_size(context, width: int, height: int, quality) -> tuple[int, int]:
+        if quality == native.DlssPerfQuality.DLAA:
+            return width, height
+        sizes = context.querySupportedDlssInputSizes(width, height, quality)
+        render_width, render_height = int(sizes.optimalWidth), int(sizes.optimalHeight)
+        if not (0 < render_width <= width and 0 < render_height <= height):
+            raise RuntimeError(
+                f"DLSS recommended an invalid render size ({render_width}, {render_height}) "
+                f"for output size ({width}, {height})"
+            )
+        return render_width, render_height
+
+    @staticmethod
     def optimal_render_size(
         output_size: tuple[int, int], quality: str = "balanced", *, feature_search_path: str | None = None
     ) -> tuple[int, int]:
@@ -492,13 +520,15 @@ class DlssDenoiser:
         if quality == "dlaa":
             return int(output_size[0]), int(output_size[1])
         quality_value = _dlss_quality(quality)
-        context = native.DlssRRContext()
-        context.init(featureSearchPath=feature_search_path or "", **_dlss_identity)
-        try:
-            sizes = context.querySupportedDlssInputSizes(int(output_size[0]), int(output_size[1]), quality_value)
-            return int(sizes.optimalWidth), int(sizes.optimalHeight)
-        finally:
-            context.deinit()
+        with wp.ScopedDevice("cuda"):
+            context = native.DlssRRContext()
+            context.init(featureSearchPath=feature_search_path or "", **_dlss_identity)
+            try:
+                return DlssDenoiser._optimal_render_size(
+                    context, int(output_size[0]), int(output_size[1]), quality_value
+                )
+            finally:
+                context.deinit()
 
     def apply(
         self,
@@ -546,12 +576,13 @@ class DlssDenoiser:
         """Finish queued work and release the DLSS feature and its textures."""
         if self._denoiser is not None or self._context is not None:
             wp.synchronize_stream(self.stream)
-        if self._denoiser is not None:
-            self._denoiser.deinit()
-            self._denoiser = None
-        if self._context is not None:
-            self._context.deinit()
-            self._context = None
+            with wp.ScopedStream(self.stream):
+                if self._denoiser is not None:
+                    self._denoiser.deinit()
+                    self._denoiser = None
+                if self._context is not None:
+                    self._context.deinit()
+                    self._context = None
         self._textures = {}
         self._output_texture = None
         self._output = None

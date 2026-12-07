@@ -9,8 +9,15 @@ import numpy as np
 import pytest
 import warp as wp
 from warp_optix._src.pathtracing import denoising as denoising_module
-from warp_optix._src.pathtracing.pathtracing_viewer import Renderer
-from warp_optix.pathtracing import DenoiserInputs, DlssDenoiser, dlss_rr_available, dlss_rr_requirements
+from warp_optix._src.pathtracing import pathtracing_viewer as viewer_module
+from warp_optix.pathtracing import (
+    DenoiserInputs,
+    DlssDenoiser,
+    PathTracer,
+    Renderer,
+    dlss_rr_available,
+    dlss_rr_requirements,
+)
 
 from warp_optix import native
 
@@ -118,16 +125,15 @@ class _FakeStream:
 def test_renderer_auto_never_selects_dlss(monkeypatch):
     # DLSS is used only when selected explicitly: 'auto' must
     # not even query it, and an explicit request on an unsupported system fails.
-    module = __import__("warp_optix._src.pathtracing.pathtracing_viewer", fromlist=["x"])
     queries = []
 
     def requirements(device):
         queries.append(device)
         return {"supported": False, "reason": "too old"}
 
-    monkeypatch.setattr(module, "dlss_rr_requirements", requirements)
+    monkeypatch.setattr(viewer_module, "dlss_rr_requirements", requirements)
     created = []
-    monkeypatch.setattr(module, "OptixDenoiser", lambda *args, **kwargs: created.append(kwargs) or object())
+    monkeypatch.setattr(viewer_module, "OptixDenoiser", lambda *args, **kwargs: created.append(kwargs) or object())
     renderer = Renderer.__new__(Renderer)
     renderer._render_stream = _FakeStream()
     renderer.width, renderer.height = 64, 48
@@ -150,6 +156,46 @@ def test_renderer_auto_never_selects_dlss(monkeypatch):
     renderer.denoiser = "dlss"
     with pytest.raises(RuntimeError, match="too old"):
         renderer._init_dlss_denoiser()
+
+
+@requires_dlss
+@pytest.mark.gpu
+def test_renderer_resizes_with_dlss_and_recovers_from_rejected_size(monkeypatch):
+    tracer = PathTracer(width=256, height=192, denoiser="dlss", enable_set=False)
+    try:
+        tracer.initialize()
+        tracer.scene.create_cornell_box()
+        tracer.build_scene()
+        for width, height in ((1287, 723), (320, 240)):
+            tracer.resize(width, height)
+            assert tracer.active_denoiser == "dlss"
+            assert tracer.denoiser_error is None
+            assert tracer.render_resolution == DlssDenoiser.optimal_render_size((width, height))
+            tracer.render_frame()
+            assert tracer.get_frame().shape == (height, width, 4)
+
+        def reject_size(**kwargs):
+            raise RuntimeError("InvalidParameter")
+
+        with monkeypatch.context() as patch:
+            # The minimum window size can vary with the driver.
+            patch.setattr(viewer_module, "DlssDenoiser", reject_size)
+            tracer.resize(16, 64)
+        assert tracer.denoiser == "dlss"
+        assert tracer.active_denoiser == "none"
+        assert "InvalidParameter" in tracer.denoiser_error
+        assert tracer.render_resolution == (16, 64)
+        tracer.render_frame()
+        assert tracer.get_frame().shape == (64, 16, 4)
+
+        tracer.resize(256, 192)
+        assert tracer.active_denoiser == "dlss"
+        assert tracer.denoiser_error is None
+        tracer.render_frame()
+        assert tracer.get_frame().shape == (192, 256, 4)
+    finally:
+        tracer.close()
+    assert dlss_rr_available("cuda:0")
 
 
 @requires_dlss

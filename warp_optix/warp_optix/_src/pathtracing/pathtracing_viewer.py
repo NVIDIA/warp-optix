@@ -362,7 +362,7 @@ class Renderer:
             self._init_denoiser()
         except Exception:
             self.denoiser, self.optix_upscale, self.dlss_quality, self._denoiser_explicit = previous
-            self._init_denoiser()
+            self._init_denoiser(allow_dlss_fallback=True)
             raise
 
     def _destroy_optix_denoiser(self):
@@ -376,7 +376,7 @@ class Renderer:
             self._dlss_denoiser.close()
             self._dlss_denoiser = None
 
-    def _init_denoiser(self):
+    def _init_denoiser(self, *, allow_dlss_fallback: bool = False):
         # Release old reconstruction resources before replacing render targets
         # to avoid retaining two generations of allocations during large resizes.
         self._destroy_denoisers()
@@ -394,7 +394,16 @@ class Renderer:
             return
         # DLSS is used only when selected explicitly; 'auto' never selects it.
         if self.denoiser == "dlss":
-            self._init_dlss_denoiser()
+            try:
+                self._init_dlss_denoiser()
+            except RuntimeError as exc:
+                if not allow_dlss_fallback:
+                    raise
+                self._set_render_resolution(self.width, self.height)
+                self.denoiser_error = f"DLSS initialization failed: {exc}"
+                logger.warning("Denoiser fallback: %s", self.denoiser_error)
+            else:
+                self._set_render_resolution(self._dlss_denoiser.width, self._dlss_denoiser.height)
             return
         if self.denoiser in ("optix", "auto"):
             try:
@@ -424,19 +433,11 @@ class Renderer:
         requirements = dlss_rr_requirements(self._render_stream.device)
         if not requirements["supported"]:
             raise RuntimeError(f"DLSS Ray Reconstruction unavailable: {requirements['reason']}")
-        render_width, render_height = DlssDenoiser.optimal_render_size((self.width, self.height), self.dlss_quality)
-        self._set_render_resolution(render_width, render_height)
-        try:
-            self._dlss_denoiser = DlssDenoiser(
-                self._render_width,
-                self._render_height,
-                output_size=(self.width, self.height),
-                quality=self.dlss_quality,
-                stream=self._render_stream,
-            )
-        except Exception:
-            self._set_render_resolution(self.width, self.height)
-            raise
+        self._dlss_denoiser = DlssDenoiser(
+            output_size=(self.width, self.height),
+            quality=self.dlss_quality,
+            stream=self._render_stream,
+        )
 
     def _denoiser_inputs(self, color=None) -> DenoiserInputs:
         return DenoiserInputs(
@@ -1233,20 +1234,14 @@ class Renderer:
         return self._tonemapper.get_numpy()
 
     def resize(self, width: int, height: int):
-        """Resize the render buffers."""
+        """Resize the render buffers, falling back to raw rendering if DLSS rejects the size."""
         if width != self.width or height != self.height:
             wp.synchronize_stream(self._render_stream)
-            # Tear down resources tied to the old dimensions first.  Native
-            # window/output resolution remains uncapped; this only avoids a
-            # transient old+new allocation spike during resize.
-            self._destroy_denoisers()
             self.width = width
             self.height = height
             self.camera.set_aspect_ratio(width, height)
-            self._sync_prev_camera_matrices_to_current()
-            self._init_denoiser()
+            self._init_denoiser(allow_dlss_fallback=True)
             self._tonemapper.resize(width, height)
-            self.frame_index = 0
 
     def close(self):
         """Wait for rendering and release reconstruction resources."""

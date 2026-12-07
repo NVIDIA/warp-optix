@@ -231,8 +231,12 @@ enum DlssRRResource {
     RESOURCE_NUM
 };
 
+// The header-only loader cannot reliably discover features after Shutdown.
+// Keep NGX initialized for the process lifetime. Python calls into the loader
+// with the GIL held, including discovery, which can load NGX before Init.
+bool ngxInitialized = false;
+
 struct DlssRRContext {
-    bool initialized = false;
     NVSDK_NGX_Parameter* ngxParams = nullptr;
     unsigned int activeDenoisers = 0;
 
@@ -242,19 +246,8 @@ struct DlssRRContext {
     ~DlssRRContext() {
         if (ngxParams)
             NVSDK_NGX_CUDA_DestroyParameters(ngxParams);
-        if (initialized)
-            releaseSdk();
-    }
-
-    // NGX CUDA state is process-wide: contexts share the first initialization
-    // and the last context shuts it down.
-    static unsigned int activeContexts;
-    static void releaseSdk() {
-        if (--activeContexts == 0)
-            NVSDK_NGX_CUDA_Shutdown();
     }
 };
-unsigned int DlssRRContext::activeContexts = 0;
 
 struct DlssRRDenoiser {
     NVSDK_NGX_Handle* handle = nullptr;
@@ -337,11 +330,7 @@ py::dict queryRequirements(int cudaDevice, const std::string& applicationDataPat
     discovery.FeatureInfo = &featureInfo;
 
     NVSDK_NGX_FeatureRequirement requirement = {};
-    NVSDK_NGX_Result result;
-    {
-        py::gil_scoped_release release;
-        result = NVSDK_NGX_CUDA_GetFeatureRequirements(cudaDevice, &discovery, &requirement);
-    }
+    const NVSDK_NGX_Result result = NVSDK_NGX_CUDA_GetFeatureRequirements(cudaDevice, &discovery, &requirement);
     py::dict out;
     out["result"] = static_cast<unsigned int>(result);
     out["result_string"] = resultString(result);
@@ -355,35 +344,29 @@ py::dict queryRequirements(int cudaDevice, const std::string& applicationDataPat
 
 void contextInit(DlssRRContext& context, const std::string& applicationDataPath, const std::string& projectId,
                  const std::string& engineVersion, const std::string& featureSearchPath, bool enableLogging) {
-    if (context.initialized)
+    if (context.ngxParams)
         return;
 
-    const std::wstring data = dataPath(applicationDataPath);
     const std::wstring feature = featurePath(featureSearchPath);
-    const wchar_t* featureValue = feature.c_str();
-    NVSDK_NGX_FeatureCommonInfo featureInfo = {};
-    featureInfo.PathListInfo.Path = feature.empty() ? nullptr : &featureValue;
-    featureInfo.PathListInfo.Length = feature.empty() ? 0 : 1;
-    if (enableLogging) {
-        featureInfo.LoggingInfo.LoggingCallback = logCallback;
-        featureInfo.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_VERBOSE;
-    }
-
-    const bool startSdk = DlssRRContext::activeContexts == 0;
-    if (startSdk)
+    if (!ngxInitialized) {
+        const std::wstring data = dataPath(applicationDataPath);
+        const wchar_t* featureValue = feature.c_str();
+        NVSDK_NGX_FeatureCommonInfo featureInfo = {};
+        featureInfo.PathListInfo.Path = feature.empty() ? nullptr : &featureValue;
+        featureInfo.PathListInfo.Length = feature.empty() ? 0 : 1;
+        if (enableLogging) {
+            featureInfo.LoggingInfo.LoggingCallback = logCallback;
+            featureInfo.LoggingInfo.MinimumLoggingLevel = NVSDK_NGX_LOGGING_LEVEL_VERBOSE;
+        }
         check(NVSDK_NGX_CUDA_Init_with_ProjectID(projectId.c_str(), NVSDK_NGX_ENGINE_TYPE_CUSTOM, engineVersion.c_str(),
                                                  data.c_str(), &featureInfo),
               "NGX initialization");
-    try {
-        check(NVSDK_NGX_CUDA_GetCapabilityParameters(&context.ngxParams), "NGX capability query");
-    } catch (...) {
-        context.ngxParams = nullptr;
-        if (startSdk)
-            NVSDK_NGX_CUDA_Shutdown();
-        throw;
+        ngxInitialized = true;
     }
-    context.initialized = true;
-    ++DlssRRContext::activeContexts;
+
+    NVSDK_NGX_Parameter* params = nullptr;
+    check(NVSDK_NGX_CUDA_GetCapabilityParameters(&params), "NGX capability query");
+    context.ngxParams = params;
 }
 
 void contextDeinit(DlssRRContext& context) {
@@ -392,10 +375,6 @@ void contextDeinit(DlssRRContext& context) {
     if (context.ngxParams) {
         NVSDK_NGX_CUDA_DestroyParameters(context.ngxParams);
         context.ngxParams = nullptr;
-    }
-    if (context.initialized) {
-        DlssRRContext::releaseSdk();
-        context.initialized = false;
     }
 }
 
