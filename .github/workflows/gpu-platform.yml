@@ -95,11 +95,17 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # The stable ABI wheel targets Python 3.12 and serves every newer Python, so
+  # test it on the oldest supported and the newest released Python.
   test:
-    name: Full suite on ${{ inputs.gpu-name }}
+    name: Full suite on ${{ inputs.gpu-name }} (Python ${{ matrix.python }})
     needs: build
     runs-on: ${{ inputs.gpu-runner }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,7 +115,7 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           version: "0.12.2"
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
           enable-cache: ${{ !inputs.release }}
       # The Windows runner image ships msvcp140.dll 14.0 from VS 2015.
       # Prebuilt wheels such as usd-core need 14.40 or later.
@@ -141,9 +147,9 @@ jobs:
           path: ${{ runner.temp }}/warp-kernel-cache
           # Keep platforms and dependencies separate. Restore the latest compatible
           # cache across commits; Warp hashes module contents to rebuild changed kernels.
-          key: warp-kernels-v1-${{ inputs.gpu-runner }}-py3.12-${{ hashFiles('uv.lock') }}-${{ github.sha }}
+          key: warp-kernels-v1-${{ inputs.gpu-runner }}-py${{ matrix.python }}-${{ hashFiles('uv.lock') }}-${{ github.sha }}
           restore-keys: |
-            warp-kernels-v1-${{ inputs.gpu-runner }}-py3.12-${{ hashFiles('uv.lock') }}-
+            warp-kernels-v1-${{ inputs.gpu-runner }}-py${{ matrix.python }}-${{ hashFiles('uv.lock') }}-
       - name: Run full suite with CUDA required
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-kernel-cache
@@ -152,7 +158,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: tests-${{ inputs.platform }}
+          name: tests-${{ inputs.platform }}-py${{ matrix.python }}
           path: test-results/
           retention-days: 14
           if-no-files-found: warn

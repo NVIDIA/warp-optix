@@ -705,6 +705,19 @@ def test_cluster_geometry_flags_map_by_name(supported):
         wo.ClusterTemplates(2, flags=8)
 
 
+def test_cluster_build_flags_combine():
+    from warp_optix import native as n
+
+    combined = n.CLUSTER_ACCEL_BUILD_FLAG_PREFER_FAST_TRACE | n.CLUSTER_ACCEL_BUILD_FLAG_ALLOW_OPACITY_MICROMAPS
+    for desc in (
+        n.ClusterAccelBuildInputTriangles(),
+        n.ClusterAccelBuildInputGrids(),
+        n.ClusterAccelBuildInputClusters(),
+    ):
+        desc.flags = combined
+        assert desc.flags == combined
+
+
 # ---------------------------------------------------------------------------
 # TriangleClusterAccel
 

@@ -4,8 +4,9 @@
 """Compose PyOptiX with the small extensions shipped by warp-optix.
 
 PyOptiX owns every standard OptiX object and its destruction. The extension
-adds missing operations as functions; it never modifies the `optix` module or
-registers a second copy of its types.
+adds missing operations as functions and never registers a second copy of its
+types. Its only change to the `optix` module is to declare the OptiX 9.1 enum
+values that PyOptiX's enums omit, which nanobind otherwise refuses to convert.
 
 DLSS Ray Reconstruction bindings live in a separate extension, `_dlss`, which
 contains portions of the NVIDIA DLSS SDK and is licensed under the NVIDIA RTX
@@ -36,8 +37,8 @@ def _get_optix_include_dir():
 
 
 def _load_backend():
-    if version("pyoptix") != "9.1.2":
-        raise ImportError("warp-optix requires pyoptix==9.1.2; reinstall its dependencies")
+    if version("pyoptix") != "9.1.5":
+        raise ImportError("warp-optix requires pyoptix==9.1.5; reinstall its dependencies")
     upstream = import_module("optix")
     upstream_sdk = tuple(upstream.version())
     extension_sdk = tuple(_extensions.optix_version())
@@ -50,8 +51,9 @@ def _load_backend():
             + ". Both must use OptiX 9.1.0; reinstall or rebuild with matching headers."
         )
     _extensions.validate_pyoptix_bindings(upstream)
+    _extensions.add_missing_enum_values(upstream)
 
-    # PyOptiX 9.1.2 ignores module compile metadata. Repair it in these
+    # PyOptiX 9.1.5 ignores module compile metadata. Repair it in these
     # wrappers instead of patching the shared `optix` module.
     def module_create(context, moduleCompileOptions, pipelineCompileOptions, *args):
         _extensions.sync_module_options(moduleCompileOptions)
@@ -67,6 +69,7 @@ def _load_backend():
         for name in dir(module):
             if not name.startswith("_") and name not in (
                 "validate_pyoptix_bindings",
+                "add_missing_enum_values",
                 "sync_module_options",
                 "set_internal_guide_layers",
                 "set_temporal_mode_use_previous_layers",
@@ -86,7 +89,7 @@ def _load_backend():
     # they remain accepted by upstream constructors and field setters.
     for prefix, enum in (
         ("GEOMETRY_FLAG_", upstream.GeometryFlags),
-        ("PRIMITIVE_TYPE_FLAGS_", upstream.PmitiveTypeFlags),
+        ("PRIMITIVE_TYPE_FLAGS_", upstream.PrimitiveTypeFlags),
         ("PRIMITIVE_TYPE_", upstream.PrimitiveType),
         ("PIXEL_FORMAT_", upstream.PixelFormat),
         ("DENOISER_MODEL_KIND_", upstream.DenoiserModelKind),

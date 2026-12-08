@@ -24,9 +24,9 @@
 // built on them are static-library exports, so parameters are set through the
 // NVSDK_NGX_Parameter virtual interface instead, as Blender Cycles does.
 
-#include <pybind11/operators.h>
-#include <pybind11/pybind11.h>
-#include <pybind11/stl.h>
+#include <nanobind/nanobind.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -58,7 +58,7 @@
 #include <unistd.h>
 #endif
 
-namespace py = pybind11;
+namespace nb = nanobind;
 
 namespace {
 
@@ -210,7 +210,7 @@ std::wstring featurePath(const std::string& featureSearchPath) {
         return {};
     std::filesystem::path path = std::filesystem::u8path(featureSearchPath);
     if (!path.is_absolute())
-        throw py::value_error("featureSearchPath must be an absolute path");
+        throw nb::value_error("featureSearchPath must be an absolute path");
     return std::filesystem::weakly_canonical(path).wstring();
 }
 
@@ -313,7 +313,7 @@ NVSDK_NGX_Application_Identifier projectIdentifier(const std::string& projectId,
 // Asks the driver whether Ray Reconstruction is usable on a CUDA device. Works
 // before initialization, so callers can fall back cleanly on drivers older than
 // R620 (no built-in runtime) or without NGX at all.
-py::dict queryRequirements(int cudaDevice, const std::string& applicationDataPath, const std::string& projectId,
+nb::dict queryRequirements(int cudaDevice, const std::string& applicationDataPath, const std::string& projectId,
                            const std::string& engineVersion, const std::string& featureSearchPath) {
     const std::wstring data = dataPath(applicationDataPath);
     const std::wstring feature = featurePath(featureSearchPath);
@@ -331,7 +331,7 @@ py::dict queryRequirements(int cudaDevice, const std::string& applicationDataPat
 
     NVSDK_NGX_FeatureRequirement requirement = {};
     const NVSDK_NGX_Result result = NVSDK_NGX_CUDA_GetFeatureRequirements(cudaDevice, &discovery, &requirement);
-    py::dict out;
+    nb::dict out;
     out["result"] = static_cast<unsigned int>(result);
     out["result_string"] = resultString(result);
     out["supported"] =
@@ -401,7 +401,7 @@ bool contextIsAvailable(const DlssRRContext& context) {
     return NVSDK_NGX_SUCCEED(static_cast<NVSDK_NGX_Result>(initResult));
 }
 
-py::tuple contextMinDriverVersion(const DlssRRContext& context) {
+nb::tuple contextMinDriverVersion(const DlssRRContext& context) {
     requireInitialized(context);
     unsigned int major = 0;
     unsigned int minor = 0;
@@ -409,7 +409,7 @@ py::tuple contextMinDriverVersion(const DlssRRContext& context) {
           "NGX driver version query");
     check(context.ngxParams->Get(NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMinor, &minor),
           "NGX driver version query");
-    return py::make_tuple(major, minor);
+    return nb::make_tuple(major, minor);
 }
 
 DlssRRSupportedSizes querySupportedSizes(DlssRRContext& context, unsigned int outputWidth, unsigned int outputHeight,
@@ -447,7 +447,7 @@ DlssRRDenoiser create(DlssRRContext& context, const DlssRRInitInfo& initInfo, ui
     requireInitialized(context);
     if (initInfo.inputWidth == 0 || initInfo.inputHeight == 0 || initInfo.outputWidth < initInfo.inputWidth ||
         initInfo.outputHeight < initInfo.inputHeight)
-        throw py::value_error("DLSS RR needs a non-empty input no larger than the output");
+        throw nb::value_error("DLSS RR needs a non-empty input no larger than the output");
 
     DlssRRDenoiser denoiser;
     denoiser.ngxParams = context.ngxParams;
@@ -525,7 +525,7 @@ void denoise(DlssRRDenoiser& denoiser, unsigned int renderWidth, unsigned int re
     if (!denoiser.handle || !denoiser.ngxParams)
         throw std::runtime_error("DlssRRDenoiser is not initialized.");
     if (worldToViewMatrix.size() != 16 || viewToClipMatrix.size() != 16)
-        throw py::value_error("Matrices must contain exactly 16 floats each.");
+        throw nb::value_error("Matrices must contain exactly 16 floats each.");
     const auto& tex = denoiser.textureResources;
     if (tex[RESOURCE_COLOR_IN] == 0 || denoiser.outputSurface == 0 || tex[RESOURCE_DIFFUSE_ALBEDO] == 0 ||
         tex[RESOURCE_SPECULAR_ALBEDO] == 0 || tex[RESOURCE_NORMALROUGHNESS] == 0 || tex[RESOURCE_LINEARDEPTH] == 0 ||
@@ -533,7 +533,7 @@ void denoise(DlssRRDenoiser& denoiser, unsigned int renderWidth, unsigned int re
         throw std::runtime_error("Missing required DLSS RR resources.");
     if (renderWidth == 0 || renderHeight == 0 || renderWidth > denoiser.inputWidth ||
         renderHeight > denoiser.inputHeight)
-        throw py::value_error("Invalid render dimensions for DLSS RR.");
+        throw nb::value_error("Invalid render dimensions for DLSS RR.");
 
     // NGX reads CUDA resources through pointers to their texture/surface object handles.
     auto& textures = denoiser.textureResources;
@@ -569,12 +569,12 @@ void denoise(DlssRRDenoiser& denoiser, unsigned int renderWidth, unsigned int re
 
 } // namespace
 
-PYBIND11_MODULE(_dlss, m) {
+NB_MODULE(_dlss, m) {
     m.doc() = "DLSS Ray Reconstruction bindings (contains portions of the NVIDIA DLSS SDK)";
     m.attr("DLSS_SDK_VERSION") = static_cast<unsigned int>(NVSDK_NGX_Version_API);
     m.attr("DLSS_DEFAULT_PROJECT_ID") = kDefaultProjectId;
 
-    py::enum_<NVSDK_NGX_PerfQuality_Value>(m, "DlssPerfQuality", py::arithmetic())
+    nb::enum_<NVSDK_NGX_PerfQuality_Value>(m, "DlssPerfQuality", nb::is_arithmetic())
         .value("MAX_PERF", NVSDK_NGX_PerfQuality_Value_MaxPerf)
         .value("BALANCED", NVSDK_NGX_PerfQuality_Value_Balanced)
         .value("MAX_QUALITY", NVSDK_NGX_PerfQuality_Value_MaxQuality)
@@ -583,14 +583,15 @@ PYBIND11_MODULE(_dlss, m) {
         .value("DLAA", NVSDK_NGX_PerfQuality_Value_DLAA)
         .export_values();
 
-    py::enum_<NVSDK_NGX_RayReconstruction_Hint_Render_Preset>(m, "RayReconstructionHintRenderPreset", py::arithmetic())
+    nb::enum_<NVSDK_NGX_RayReconstruction_Hint_Render_Preset>(m, "RayReconstructionHintRenderPreset",
+                                                              nb::is_arithmetic())
         .value("DEFAULT", NVSDK_NGX_RayReconstruction_Hint_Render_Preset_Default)
         .value("D", NVSDK_NGX_RayReconstruction_Hint_Render_Preset_D)
         .value("E", NVSDK_NGX_RayReconstruction_Hint_Render_Preset_E)
         .value("F", NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F)
         .export_values();
 
-    py::enum_<DlssRRResource>(m, "DlssRRResource", py::arithmetic())
+    nb::enum_<DlssRRResource>(m, "DlssRRResource", nb::is_arithmetic())
         .value("RESOURCE_COLOR_IN", RESOURCE_COLOR_IN)
         .value("RESOURCE_COLOR_OUT", RESOURCE_COLOR_OUT)
         .value("RESOURCE_DIFFUSE_ALBEDO", RESOURCE_DIFFUSE_ALBEDO)
@@ -601,52 +602,52 @@ PYBIND11_MODULE(_dlss, m) {
         .value("RESOURCE_SPECULAR_HITDISTANCE", RESOURCE_SPECULAR_HITDISTANCE)
         .export_values();
 
-    m.def("dlssRRQueryRequirements", &queryRequirements, py::arg("cudaDevice") = 0, py::arg("applicationDataPath") = "",
-          py::arg("projectId") = kDefaultProjectId, py::arg("engineVersion") = "1.0.0",
-          py::arg("featureSearchPath") = "",
+    m.def("dlssRRQueryRequirements", &queryRequirements, nb::arg("cudaDevice") = 0, nb::arg("applicationDataPath") = "",
+          nb::arg("projectId") = kDefaultProjectId, nb::arg("engineVersion") = "1.0.0",
+          nb::arg("featureSearchPath") = "",
           "Ask the driver whether DLSS Ray Reconstruction is supported on a CUDA device. "
           "Works without initializing NGX; returns a dict with 'supported' and diagnostics.");
 
-    py::class_<DlssRRContext>(m, "DlssRRContext")
-        .def(py::init<>())
-        .def("init", &contextInit, py::arg("applicationDataPath") = "", py::arg("projectId") = kDefaultProjectId,
-             py::arg("engineVersion") = "1.0.0", py::arg("featureSearchPath") = "", py::arg("enableLogging") = false)
+    nb::class_<DlssRRContext>(m, "DlssRRContext")
+        .def(nb::init<>())
+        .def("init", &contextInit, nb::arg("applicationDataPath") = "", nb::arg("projectId") = kDefaultProjectId,
+             nb::arg("engineVersion") = "1.0.0", nb::arg("featureSearchPath") = "", nb::arg("enableLogging") = false)
         .def("deinit", &contextDeinit)
         .def("isDlssRRAvailable", &contextIsAvailable)
         .def("getMinDriverVersion", &contextMinDriverVersion)
-        .def("querySupportedDlssInputSizes", &querySupportedSizes, py::arg("outputWidth"), py::arg("outputHeight"),
-             py::arg("quality") = NVSDK_NGX_PerfQuality_Value_MaxQuality)
-        .def("initDlssRR", &create, py::arg("initInfo"), py::arg("stream") = 0u, py::keep_alive<0, 1>());
+        .def("querySupportedDlssInputSizes", &querySupportedSizes, nb::arg("outputWidth"), nb::arg("outputHeight"),
+             nb::arg("quality") = NVSDK_NGX_PerfQuality_Value_MaxQuality)
+        .def("initDlssRR", &create, nb::arg("initInfo"), nb::arg("stream") = 0u, nb::keep_alive<0, 1>());
 
-    py::class_<DlssRRDenoiser>(m, "DlssRRDenoiser")
+    nb::class_<DlssRRDenoiser>(m, "DlssRRDenoiser")
         .def("setResource", &setResource)
-        .def("denoise", &denoise, py::arg("renderWidth"), py::arg("renderHeight"), py::arg("jitterX"),
-             py::arg("jitterY"), py::arg("worldToViewMatrix"), py::arg("viewToClipMatrix"), py::arg("reset") = false,
-             py::arg("indicatorInvertXAxis") = 0, py::arg("indicatorInvertYAxis") = 0, py::arg("mvScaleX") = 1.0f,
-             py::arg("mvScaleY") = 1.0f)
+        .def("denoise", &denoise, nb::arg("renderWidth"), nb::arg("renderHeight"), nb::arg("jitterX"),
+             nb::arg("jitterY"), nb::arg("worldToViewMatrix"), nb::arg("viewToClipMatrix"), nb::arg("reset") = false,
+             nb::arg("indicatorInvertXAxis") = 0, nb::arg("indicatorInvertYAxis") = 0, nb::arg("mvScaleX") = 1.0f,
+             nb::arg("mvScaleY") = 1.0f)
         .def("deinit", &destroy);
 
-    py::class_<DlssRRInitInfo>(m, "DlssRRInitInfo")
-        .def(py::init<>())
-        .def_readwrite("inputWidth", &DlssRRInitInfo::inputWidth)
-        .def_readwrite("inputHeight", &DlssRRInitInfo::inputHeight)
-        .def_readwrite("outputWidth", &DlssRRInitInfo::outputWidth)
-        .def_readwrite("outputHeight", &DlssRRInitInfo::outputHeight)
-        .def_readwrite("quality", &DlssRRInitInfo::quality)
-        .def_readwrite("preset", &DlssRRInitInfo::preset)
-        .def_readwrite("mvJittered", &DlssRRInitInfo::mvJittered)
-        .def_readwrite("lowResolutionMotionVectors", &DlssRRInitInfo::lowResolutionMotionVectors)
-        .def_readwrite("isContentHDR", &DlssRRInitInfo::isContentHDR)
-        .def_readwrite("depthInverted", &DlssRRInitInfo::depthInverted)
-        .def_readwrite("autoExposure", &DlssRRInitInfo::autoExposure)
-        .def_readwrite("useHWDepth", &DlssRRInitInfo::useHWDepth);
+    nb::class_<DlssRRInitInfo>(m, "DlssRRInitInfo")
+        .def(nb::init<>())
+        .def_rw("inputWidth", &DlssRRInitInfo::inputWidth)
+        .def_rw("inputHeight", &DlssRRInitInfo::inputHeight)
+        .def_rw("outputWidth", &DlssRRInitInfo::outputWidth)
+        .def_rw("outputHeight", &DlssRRInitInfo::outputHeight)
+        .def_rw("quality", &DlssRRInitInfo::quality)
+        .def_rw("preset", &DlssRRInitInfo::preset)
+        .def_rw("mvJittered", &DlssRRInitInfo::mvJittered)
+        .def_rw("lowResolutionMotionVectors", &DlssRRInitInfo::lowResolutionMotionVectors)
+        .def_rw("isContentHDR", &DlssRRInitInfo::isContentHDR)
+        .def_rw("depthInverted", &DlssRRInitInfo::depthInverted)
+        .def_rw("autoExposure", &DlssRRInitInfo::autoExposure)
+        .def_rw("useHWDepth", &DlssRRInitInfo::useHWDepth);
 
-    py::class_<DlssRRSupportedSizes>(m, "DlssRRSupportedSizes")
-        .def(py::init<>())
-        .def_readwrite("minWidth", &DlssRRSupportedSizes::minWidth)
-        .def_readwrite("minHeight", &DlssRRSupportedSizes::minHeight)
-        .def_readwrite("maxWidth", &DlssRRSupportedSizes::maxWidth)
-        .def_readwrite("maxHeight", &DlssRRSupportedSizes::maxHeight)
-        .def_readwrite("optimalWidth", &DlssRRSupportedSizes::optimalWidth)
-        .def_readwrite("optimalHeight", &DlssRRSupportedSizes::optimalHeight);
+    nb::class_<DlssRRSupportedSizes>(m, "DlssRRSupportedSizes")
+        .def(nb::init<>())
+        .def_rw("minWidth", &DlssRRSupportedSizes::minWidth)
+        .def_rw("minHeight", &DlssRRSupportedSizes::minHeight)
+        .def_rw("maxWidth", &DlssRRSupportedSizes::maxWidth)
+        .def_rw("maxHeight", &DlssRRSupportedSizes::maxHeight)
+        .def_rw("optimalWidth", &DlssRRSupportedSizes::optimalWidth)
+        .def_rw("optimalHeight", &DlssRRSupportedSizes::optimalHeight);
 }

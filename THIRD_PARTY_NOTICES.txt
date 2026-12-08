@@ -24,8 +24,8 @@ Copyright NVIDIA Corporation. License: NVIDIA RTX SDKs License
 text is in licenses/NVIDIA_RTX_SDKs_LICENSE.txt and is installed in every
 wheel as warp_optix/licenses/NVIDIA_RTX_SDKs_LICENSE.txt.
 Portions of the SDK are distributed in the warp-optix wheels, in object code,
-in exactly one file: the DLSS extension module warp_optix/_dlss (_dlss.*.pyd
-on Windows, _dlss.*.so on Linux). It incorporates the SDK's header-only NGX
+in exactly one file: the DLSS extension module warp_optix/_dlss (_dlss.pyd
+on Windows, _dlss.abi3.so on Linux). It incorporates the SDK's header-only NGX
 runtime loader and the SDK's declarations and parameter-name strings, and is
 licensed under the NVIDIA RTX SDKs License. No other file in the wheels
 contains any part of the DLSS SDK; in particular, the extension
@@ -47,19 +47,27 @@ all of its terms.
 NVIDIA, the NVIDIA logo, DLSS, and DLSS-RR are trademarks and/or registered
 trademarks of NVIDIA Corporation in the U.S. and other countries.
 
-pybind11
+nanobind
 --------
-https://github.com/pybind/pybind11
-Build requirement: >=3.0,<4. License: BSD-3-Clause.
-Copyright (c) 2016 Wenzel Jakob <wenzel.jakob@epfl.ch>, All rights reserved.
-Header code is incorporated into the compiled extension. See the complete
-upstream license and additional notices in licenses/pybind11-LICENSE.txt
-(copied from v3.0.1; verify against the resolved version for each release).
+https://github.com/wjakob/nanobind
+Build requirement: ==3.1.0. License: BSD-3-Clause.
+Copyright (c) 2022 Wenzel Jakob <wenzel.jakob@epfl.ch>, All rights reserved.
+The nanobind runtime and header code are compiled into the extensions.
+See the complete upstream license in licenses/nanobind-LICENSE.txt
+(copied from v3.1.0; verify against the resolved version for each release).
+
+robin-map (bundled with nanobind)
+---------------------------------
+https://github.com/Tessil/robin-map
+License: MIT. Copyright (c) 2017 Thibaut Goetghebuer-Planchon.
+Header code is compiled into the extensions as part of the nanobind runtime.
+See the complete upstream license in licenses/robin_map-LICENSE.txt
+(copied from nanobind v3.1.0's ext/robin_map).
 
 otk-pyoptix / PyOptiX
 --------------------
 https://github.com/NVIDIA/otk-pyoptix
-Runtime dependency: pyoptix==9.1.2. License: BSD-3-Clause.
+Runtime dependency: pyoptix==9.1.5. License: BSD-3-Clause.
 Copyright (c) 2022, NVIDIA CORPORATION. All rights reserved.
 warp-optix depends on the separately installed PyOptiX package for standard
 bindings. src/extension.cpp contains supplemental bindings derived from
