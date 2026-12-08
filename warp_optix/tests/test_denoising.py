@@ -24,10 +24,12 @@ def _renderer(monkeypatch, mode):
     renderer._render_width, renderer._render_height = 64, 48
     renderer.denoiser = mode
     renderer.optix_upscale = False
+    renderer.dlss_quality = "balanced"
     renderer._denoiser_explicit = True
     renderer._device = object()
     renderer._render_stream = object()
     renderer._optix_denoiser = None
+    renderer._dlss_denoiser = None
     renderer._sync_prev_camera_matrices_to_current = lambda: None
     renderer._set_render_resolution = lambda w, h: (
         setattr(renderer, "_render_width", w),

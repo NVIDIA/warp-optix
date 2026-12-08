@@ -42,8 +42,12 @@ uv run python examples/example_pathtracing.py --gltf scene.glb        # or --usd
 
 Image credits and rendering details are in [docs/images/README.md](../docs/images/README.md).
 
-Common options: `--width`, `--height`, `--denoiser {auto,optix,none}`, `--exposure`,
+Common options: `--width`, `--height`, `--denoiser {auto,dlss,optix,none}`, `--exposure`,
 `--max-frames N`, `--screenshot out.png`. Run with `--help` for per-scene options.
+
+DLSS Ray Reconstruction (NVIDIA driver R620 or newer) is selected with
+`--denoiser dlss --dlss-quality balanced`; see
+[DLSS Ray Reconstruction](../docs/pathtracing.md#dlss-ray-reconstruction).
 
 ### Procedural material gallery
 

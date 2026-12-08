@@ -12,7 +12,11 @@ from warp_optix._src.pathtracing.defaults import DEFAULT_VIEWER_HEIGHT as DEFAUL
 from warp_optix._src.pathtracing.defaults import DEFAULT_VIEWER_SIZE as DEFAULT_VIEWER_SIZE
 from warp_optix._src.pathtracing.defaults import DEFAULT_VIEWER_WIDTH as DEFAULT_VIEWER_WIDTH
 from warp_optix._src.pathtracing.denoising import DenoiserInputs as DenoiserInputs
+from warp_optix._src.pathtracing.denoising import DlssDenoiser as DlssDenoiser
 from warp_optix._src.pathtracing.denoising import OptixDenoiser as OptixDenoiser
+from warp_optix._src.pathtracing.denoising import dlss_rr_available as dlss_rr_available
+from warp_optix._src.pathtracing.denoising import dlss_rr_requirements as dlss_rr_requirements
+from warp_optix._src.pathtracing.denoising import set_dlss_project_id as set_dlss_project_id
 from warp_optix._src.pathtracing.materials import MaterialManager as MaterialManager
 from warp_optix._src.pathtracing.pathtracer_api import PathTracer as PathTracer
 from warp_optix._src.pathtracing.pathtracing_viewer import Renderer as Renderer
@@ -33,6 +37,10 @@ __all__ = [
     "Camera",
     "Curve",
     "DenoiserInputs",
+    "DlssDenoiser",
+    "dlss_rr_available",
+    "dlss_rr_requirements",
+    "set_dlss_project_id",
     "MaterialManager",
     "Mesh",
     "OptixDenoiser",

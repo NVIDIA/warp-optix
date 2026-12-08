@@ -298,7 +298,12 @@ def _parse_args():
     parser.add_argument("--height", type=int, default=DEFAULT_VIEWER_HEIGHT)
     parser.add_argument("--max-frames", type=int, default=0, help="Exit after N frames (0 = run until closed).")
     parser.add_argument("--screenshot", type=Path, help="Save the last frame as a PNG on exit.")
-    parser.add_argument("--denoiser", choices=("auto", "optix", "none"), default="auto")
+    parser.add_argument(
+        "--dlss-quality",
+        choices=("dlaa", "max_quality", "balanced", "max_perf", "ultra_performance"),
+        default="balanced",
+    )
+    parser.add_argument("--denoiser", choices=("auto", "dlss", "optix", "none"), default="auto")
     parser.add_argument("--exposure", type=float, help="Display exposure (default depends on the scene).")
     parser.add_argument("--hair-count", type=int, default=4000, help="Number of strands (hairball).")
     parser.add_argument("--arrow-count", type=int, default=1800, help="Number of arrows (arrowball).")
@@ -317,7 +322,9 @@ def main():
 
     wp.init()
     options = SCENE_OPTIONS.get(args.scene, {}) if args.usd is None and args.gltf is None else {}
-    api = PathTracer(width=args.width, height=args.height, denoiser=args.denoiser, **options)
+    api = PathTracer(
+        width=args.width, height=args.height, denoiser=args.denoiser, dlss_quality=args.dlss_quality, **options
+    )
     api.initialize()
 
     if args.usd is not None:

@@ -17,8 +17,8 @@ pip install warp-optix
 pip install "warp-optix[pathtracing,ui,usd]"   # adds the path tracer, viewer, and USD loading
 ```
 
-Wheels are available for Python 3.12 on Linux x86-64 and Windows x64 and require only an NVIDIA
-driver. Neither the CUDA Toolkit nor the OptiX SDK is needed: PyOptiX 9.1.1 is installed as a
+Wheels are available for Python 3.12 and newer on Linux x86-64, Linux aarch64 and Windows x64 and require only an
+NVIDIA driver. Neither the CUDA Toolkit nor the OptiX SDK is needed: PyOptiX 9.1.5 is installed as a
 dependency, and the wheel includes the OptiX 9.1.0 headers that kernels compile against.
 
 Building from a checkout also requires a C++17 compiler:
@@ -351,7 +351,7 @@ guide](docs/pathtracing.md) covers materials, denoising, the viewer, and USD.
 
 ## 4. Native OptiX
 
-`warp_optix.native` is PyOptiX 9.1.1 with a few additions: cooperative-vector matrix conversion,
+`warp_optix.native` is PyOptiX 9.1.5 with a few additions: cooperative-vector matrix conversion,
 missing enum values, and fixes for module compile options. The OptiX context of a device is
 available through `wo.get_context`:
 
@@ -406,8 +406,10 @@ With a warm Warp kernel cache, the suite runs in a few seconds.
 The Warp integration is licensed under [Apache-2.0](LICENSE.md). `src/extension.cpp`,
 `src/pyoptix_compat.h`, and `CMakeLists.txt` are licensed under [BSD-3-Clause](LICENSE.txt). The
 bundled OptiX headers retain their [NVIDIA SDK terms](OptiX_LICENSE.txt), and their redistribution,
-unmodified, in this package has been approved. See the [third-party notices](THIRD_PARTY_NOTICES.txt)
-for other components.
+unmodified, in this package has been approved. The DLSS extension module `warp_optix/_dlss` contains
+portions of the NVIDIA DLSS SDK and is licensed under the
+[NVIDIA RTX SDKs License](licenses/NVIDIA_RTX_SDKs_LICENSE.txt), which is included in every wheel. See
+the [third-party notices](THIRD_PARTY_NOTICES.txt) for other components.
 
 This project is not yet accepting outside contributions; see [CONTRIBUTING.md](CONTRIBUTING.md) for
 updates. To report a security vulnerability, follow [SECURITY.md](SECURITY.md).

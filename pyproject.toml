@@ -1,7 +1,9 @@
 [build-system]
 requires = [
     "scikit-build-core>=0.12",
-    "pybind11>=3.0,<4",
+    # The extension shares PyOptiX's nanobind type registry, so it must be built
+    # with a nanobind ABI compatible with the one PyOptiX was built with.
+    "nanobind==3.1.0",
     # Supplies cuda.h for the build only. The extension links no CUDA library.
     "nvidia-cuda-runtime-cu12==12.9.79",
 ]
@@ -9,11 +11,11 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "warp-optix"
-version = "0.3.1"
+version = "0.4.0"
 description = "Warp ray tracing with PyOptiX"
 readme = "docs/pypi.md"
-requires-python = ">=3.12,<3.13"
-license = "Apache-2.0 AND BSD-3-Clause AND LicenseRef-NVIDIA-OptiX"
+requires-python = ">=3.12"
+license = "Apache-2.0 AND BSD-3-Clause AND MIT AND LicenseRef-NVIDIA-OptiX AND LicenseRef-NVIDIA-RTX-SDK"
 license-files = ["LICENSE.md", "LICENSE.txt", "OptiX_LICENSE.txt", "THIRD_PARTY_NOTICES.txt", "licenses/*.txt"]
 authors = [
     {name = "NVIDIA Corporation"},
@@ -26,21 +28,22 @@ classifiers = [
     "Programming Language :: C++",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Multimedia :: Graphics :: 3D Rendering",
     "Topic :: Scientific/Engineering :: Visualization",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
 ]
 
-dependencies = ["pyoptix==9.1.1", "warp-lang>=1.17", "numpy>=1.20"]
+dependencies = ["pyoptix==9.1.5", "warp-lang>=1.17", "numpy>=1.20"]
 
 [project.optional-dependencies]
 training = ["warp-nn>=0.3.1"]
 pathtracing = ["imageio>=2.31", "Pillow>=9", "pyglet>=2.1,<3"]
-usd = [
-    "usd-core>=25.5,<26.5; platform_machine != 'aarch64' and python_version < '3.14'",
-    "usd-exchange>=2.2.0; platform_machine == 'aarch64' and python_version < '3.13'",
-]
+# 26.11 is the first usd-core release with wheels for every supported platform
+# (including Linux aarch64) and Python version (including 3.14).
+usd = ["usd-core>=26.11"]
 ui = ["imgui-bundle>=1.92", "PyOpenGL>=3.1"]
 
 [project.urls]
@@ -62,10 +65,15 @@ dev = [
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 build-dir = "build/extensions/{wheel_tag}"
-cmake.version = ">=3.17"
+# Development.SABIModule, which the stable ABI build needs, was added in CMake 3.26.
+cmake.version = ">=3.26"
 cmake.build-type = "Release"
 ninja.version = ">=1.11"
 wheel.packages = ["warp_optix/warp_optix"]
+# Build one wheel per platform against the stable ABI (abi3) of Python 3.12. It
+# runs on every newer Python too. Keep in sync with requires-python and the
+# cibuildwheel build selector.
+wheel.py-api = "cp312"
 sdist.exclude = [
     ".claude", ".agents", ".codex", ".aws", ".venv", "env", "build", "dist",
     "third_party", "*.bmp", "**/*.egg-info", "**/.pytest_cache",
@@ -73,16 +81,19 @@ sdist.exclude = [
 
 # Wheels are built by .github/workflows/gpu-platform.yml.
 [tool.cibuildwheel]
-# Keep in sync with requires-python.
+# The stable ABI wheel built with Python 3.12 serves every newer Python, so build
+# only that. Keep in sync with requires-python and wheel.py-api.
 build = ["cp312-*"]
 # The NVIDIA driver and PyOptiX do not support musl.
 skip = ["*-musllinux_*"]
 build-verbosity = 1
 
 [tool.cibuildwheel.linux]
-archs = ["x86_64"]
+# Build for the runner's own architecture: x86_64 or aarch64.
+archs = ["auto64"]
 # PyOptiX publishes manylinux_2_28 wheels.
 manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
 # The extension loads the NVIDIA driver at runtime and links no CUDA library.
 # Never bundle the driver of the build machine should a link to it be added.
 repair-wheel-command = "auditwheel repair --exclude libcuda.so.1 -w {dest_dir} {wheel}"
