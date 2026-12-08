@@ -1,6 +1,6 @@
 # warp-optix
 
-[![Glass and gold chess, a glass of water, and a sunlit breakfast room, all rendered with warp-optix](docs/images/banner.webp)](docs/images/banner.webp)
+[![Warp OptiX renders of a cluster-colored knot, glass and gold chess, pouring water, a sunlit breakfast room, procedural materials, gray hair curves, and a Cornell box](docs/images/banner.webp)](docs/images/banner.webp)
 
 warp-optix brings NVIDIA OptiX ray tracing to [Warp](https://github.com/NVIDIA/warp). Scenes are
 built from Warp arrays, OptiX programs are written as ordinary Warp kernels, and launches work like
