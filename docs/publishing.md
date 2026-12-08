@@ -4,9 +4,10 @@ Releases use GitHub Actions Trusted Publishing. Maintainers do not share a
 PyPI token. Each release publishes one stable ABI wheel (`cp312-abi3`) each for
 Linux x86-64 and aarch64 (`manylinux_2_28`) and Windows x64, plus a source
 distribution. Like PyOptiX, the extension is built against the stable ABI of
-Python 3.12, so each wheel also installs on every newer Python and a new Python
-release needs no new wheel. PyOptiX remains a separate dependency installed
-from its own PyPI wheels.
+Python 3.12, so each wheel also installs on every newer standard (GIL-enabled)
+CPython and a new Python release needs no new wheel. Free-threaded builds such
+as `3.14t` cannot load stable ABI extensions and are not supported. PyOptiX
+remains a separate dependency installed from its own PyPI wheels.
 
 ## One-time GitHub setup
 
