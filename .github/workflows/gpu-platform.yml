@@ -67,6 +67,26 @@ jobs:
             exit 1
           fi
           echo "sha256=$(sha256sum "${wheels[0]}" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      # Wheels include the DLSS SDK portions (warp_optix/_dlss), which must ship
+      # with the NVIDIA RTX SDKs License and the third-party notices.
+      - name: Check DLSS license and notices in wheel
+        shell: bash
+        run: |
+          python - wheelhouse/*.whl <<'EOF'
+          import sys, zipfile
+          names = zipfile.ZipFile(sys.argv[1]).namelist()
+          meta = zipfile.ZipFile(sys.argv[1]).read(next(n for n in names if n.endswith(".dist-info/METADATA"))).decode()
+          checks = {
+              "_dlss extension": any(n.startswith("warp_optix/_dlss.") for n in names),
+              "license beside _dlss": "warp_optix/licenses/NVIDIA_RTX_SDKs_LICENSE.txt" in names,
+              "license in dist-info": any(n.endswith(".dist-info/licenses/licenses/NVIDIA_RTX_SDKs_LICENSE.txt") for n in names),
+              "notices in dist-info": any(n.endswith(".dist-info/licenses/THIRD_PARTY_NOTICES.txt") for n in names),
+              "license metadata": "LicenseRef-NVIDIA-RTX-SDK" in meta,
+          }
+          failed = [name for name, ok in checks.items() if not ok]
+          if failed:
+              sys.exit(f"::error::Wheel is missing: {', '.join(failed)}")
+          EOF
       - name: Upload wheel
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:

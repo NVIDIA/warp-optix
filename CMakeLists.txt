@@ -89,6 +89,22 @@ find_path(WARP_OPTIX_CUDA_INCLUDE_DIR cuda.h
 message(STATUS "Using cuda.h from: ${WARP_OPTIX_CUDA_INCLUDE_DIR}")
 
 #------------------------------------------------------------------------------
+# Optional DLSS Ray Reconstruction (NGX header-only mode)
+#------------------------------------------------------------------------------
+
+# On by default: published wheels include DLSS. The DLSS SDK portions are
+# compiled into their own extension, _dlss, never into _ext, and _dlss ships
+# with the NVIDIA RTX SDKs License (see cmake/FetchDLSSHeaders.cmake and
+# THIRD_PARTY_NOTICES.txt).
+if(NOT DEFINED WARP_OPTIX_ENABLE_DLSS AND DEFINED ENV{WARP_OPTIX_ENABLE_DLSS})
+  set(WARP_OPTIX_ENABLE_DLSS "$ENV{WARP_OPTIX_ENABLE_DLSS}")
+endif()
+option(WARP_OPTIX_ENABLE_DLSS "Build the DLSS Ray Reconstruction extension (_dlss, NGX header-only)" ON)
+if(WARP_OPTIX_ENABLE_DLSS)
+  include(FetchDLSSHeaders)
+endif()
+
+#------------------------------------------------------------------------------
 # Main build
 #------------------------------------------------------------------------------
 
@@ -113,6 +129,20 @@ if(MSVC)
   target_compile_definitions(_ext PRIVATE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 endif()
 
+# The DLSS SDK portions go into their own module, never into _ext (see above).
+if(WARP_OPTIX_ENABLE_DLSS)
+  nanobind_add_module(_dlss STABLE_ABI NB_STATIC src/dlss.cpp)
+  target_include_directories(_dlss SYSTEM PRIVATE "${WARP_OPTIX_CUDA_INCLUDE_DIR}")
+  target_link_libraries(_dlss PRIVATE DLSS::Headers)
+  target_compile_features(_dlss PRIVATE cxx_std_17)
+  if(MSVC)
+    target_compile_definitions(_dlss PRIVATE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+    # The NGX header-only shims forward __VA_ARGS__ through nested macros, which
+    # needs MSVC's standards-conforming preprocessor.
+    target_compile_options(_dlss PRIVATE /Zc:preprocessor)
+  endif()
+endif()
+
 # The dependency owns optix._optix. Install only our supplemental extension,
 # and shader headers under warp_optix.
 set(WARP_OPTIX_INSTALL_DIR "${SKBUILD_PLATLIB_DIR}/warp_optix")
@@ -123,3 +153,17 @@ install(DIRECTORY "${optix_headers_SOURCE_DIR}/include/"
         DESTINATION ${WARP_OPTIX_INSTALL_DIR}/include)
 install(FILES "${optix_headers_SOURCE_DIR}/LICENSE.txt"
         DESTINATION ${WARP_OPTIX_INSTALL_DIR}/include RENAME OptiX_LICENSE.txt)
+# Install the RTX SDKs License beside _dlss. The committed copy (also a license
+# file in pyproject.toml) must match the license of the SDK compiled in.
+if(WARP_OPTIX_ENABLE_DLSS)
+  set(_rtx_license "${CMAKE_CURRENT_SOURCE_DIR}/licenses/NVIDIA_RTX_SDKs_LICENSE.txt")
+  file(SHA256 "${DLSS_LICENSE_FILE}" _sdk_license_hash)
+  file(SHA256 "${_rtx_license}" _shipped_license_hash)
+  if(NOT _sdk_license_hash STREQUAL _shipped_license_hash)
+    message(FATAL_ERROR
+      "The DLSS SDK license (${DLSS_LICENSE_FILE}) differs from ${_rtx_license}. "
+      "Have the new license reviewed, then update the committed copy.")
+  endif()
+  install(TARGETS _dlss DESTINATION ${WARP_OPTIX_INSTALL_DIR})
+  install(FILES "${_rtx_license}" DESTINATION ${WARP_OPTIX_INSTALL_DIR}/licenses)
+endif()

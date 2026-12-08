@@ -406,8 +406,10 @@ With a warm Warp kernel cache, the suite runs in a few seconds.
 The Warp integration is licensed under [Apache-2.0](LICENSE.md). `src/extension.cpp`,
 `src/pyoptix_compat.h`, and `CMakeLists.txt` are licensed under [BSD-3-Clause](LICENSE.txt). The
 bundled OptiX headers retain their [NVIDIA SDK terms](OptiX_LICENSE.txt), and their redistribution,
-unmodified, in this package has been approved. See the [third-party notices](THIRD_PARTY_NOTICES.txt)
-for other components.
+unmodified, in this package has been approved. The DLSS extension module `warp_optix/_dlss` contains
+portions of the NVIDIA DLSS SDK and is licensed under the
+[NVIDIA RTX SDKs License](licenses/NVIDIA_RTX_SDKs_LICENSE.txt), which is included in every wheel. See
+the [third-party notices](THIRD_PARTY_NOTICES.txt) for other components.
 
 This project is not yet accepting outside contributions; see [CONTRIBUTING.md](CONTRIBUTING.md) for
 updates. To report a security vulnerability, follow [SECURITY.md](SECURITY.md).

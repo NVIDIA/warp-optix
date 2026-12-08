@@ -11,11 +11,11 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "warp-optix"
-version = "0.3.2"
+version = "0.3.3"
 description = "Warp ray tracing with PyOptiX"
 readme = "docs/pypi.md"
 requires-python = ">=3.12"
-license = "Apache-2.0 AND BSD-3-Clause AND MIT AND LicenseRef-NVIDIA-OptiX"
+license = "Apache-2.0 AND BSD-3-Clause AND MIT AND LicenseRef-NVIDIA-OptiX AND LicenseRef-NVIDIA-RTX-SDK"
 license-files = ["LICENSE.md", "LICENSE.txt", "OptiX_LICENSE.txt", "THIRD_PARTY_NOTICES.txt", "licenses/*.txt"]
 authors = [
     {name = "NVIDIA Corporation"},
