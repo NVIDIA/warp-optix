@@ -1,11 +1,18 @@
 # Examples
 
-Run from the repository root after installing the example dependencies:
+Run from the repository root after installing every extra the examples need. With uv:
 
 ```bash
-uv sync --extra pathtracing --extra ui --extra usd
-# or: pip install -e ".[pathtracing,ui,usd]"
+uv sync --all-extras
 ```
+
+With pip:
+
+```bash
+pip install -e ".[pathtracing,ui,usd,training]"
+```
+
+The commands below use `uv run`. With pip, run them without it.
 
 ## Path tracing
 
@@ -87,9 +94,9 @@ additional build step. The scene uses a teal metallic material, large soft light
 reflections and ground shadows. Pausing the animation accumulates samples.
 
 ```bash
-python examples/example_clusters.py --live
-python examples/example_clusters.py --live --view clusters
-python examples/example_clusters.py --samples 64 --animate 0 --output clusters.bmp
+uv run python examples/example_clusters.py --live
+uv run python examples/example_clusters.py --live --view clusters
+uv run python examples/example_clusters.py --samples 64 --animate 0 --output clusters.bmp
 ```
 
 Drag to orbit, scroll to dolly, Space to pause/refine, V to cycle shaded/cluster/
@@ -108,9 +115,9 @@ one grouped Warp mesh refit with body-local queries. Group bodies by update rate
 if some move much less often, and rebuild refitted trees if traversal degrades.
 
 ```bash
-python examples/example_deforming_objects.py --mode clusters --bodies 1000
-python examples/example_deforming_objects.py --mode triangles --bodies 1000
-python examples/example_deforming_objects.py --mode warp --bodies 1000
+uv run python examples/example_deforming_objects.py --mode clusters --bodies 1000
+uv run python examples/example_deforming_objects.py --mode triangles --bodies 1000
+uv run python examples/example_deforming_objects.py --mode warp --bodies 1000
 ```
 
 ## Neural texture compression
@@ -119,5 +126,5 @@ python examples/example_deforming_objects.py --mode warp --bodies 1000
 warp-nn and evaluates it with OptiX cooperative vectors:
 
 ```bash
-uv run --extra training python examples/neural_texture/compress.py --output material.wnt
+uv run python examples/neural_texture/compress.py --output material.wnt
 ```

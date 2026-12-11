@@ -8,10 +8,12 @@ biases and FP8-representable weights, checksums, channel mappings, and JSON
 metadata. On upload, weights are converted once into OptiX's device-specific
 FP8 E4M3 inference-optimal layout.
 
-Only offline compression depends on `warp-nn`:
+Only offline compression depends on `warp-nn`, the `training` extra. Install it with
+`uv sync --all-extras` or `pip install -e ".[training]"`. The commands in this file use `uv run`;
+with pip, run them without it:
 
 ```bash
-uv run --group training python examples/neural_texture/compress.py \
+uv run python examples/neural_texture/compress.py \
   --output material.wnt --reconstruction material-decoded.npy
 ```
 
@@ -21,11 +23,11 @@ memory-mappable `.wnt` asset, and reports its stored size and FP8-projected
 reconstruction PSNR.
 
 The package is not installed; scripts and tests import it from this directory.
-Run the tests from the repository root (training tests skip without warp-nn):
+Run the tests from the repository root (training tests skip without warp-nn). With pip, install
+pytest first:
 
 ```bash
 uv run pytest examples/neural_texture
-uv run --group training pytest examples/neural_texture
 ```
 
 The Python API is equally direct:
