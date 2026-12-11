@@ -21,12 +21,23 @@ Wheels are available for Python 3.12 and newer on Linux x86-64, Linux aarch64 an
 NVIDIA driver. Neither the CUDA Toolkit nor the OptiX SDK is needed: PyOptiX 9.1.5 is installed as a
 dependency, and the wheel includes the OptiX 9.1.0 headers that kernels compile against.
 
-Building from a checkout also requires a C++17 compiler:
+To work from a checkout, use [uv](https://docs.astral.sh/uv/) or pip. Building the extension also
+requires a C++17 compiler. Either install below includes every extra and the test tools, so all
+examples and tests run. With uv:
 
 ```bash
-uv sync --extra pathtracing --extra ui --extra usd
+uv sync --all-extras
 uv run python examples/example_pathtracing.py --scene hairball
 ```
+
+With pip (25.1 or newer, for `--group`):
+
+```bash
+pip install -e ".[pathtracing,ui,usd,training]" --group test
+python examples/example_pathtracing.py --scene hairball
+```
+
+The commands below use `uv run`. With pip, run them without it.
 
 ## Overview
 
@@ -394,9 +405,18 @@ uv run python examples/example_pathtracing.py --scene glass_chess
 
 ## Tests
 
+With uv:
+
 ```bash
 uv run pytest warp_optix/tests
 uv run pytest examples/neural_texture
+```
+
+With pip:
+
+```bash
+pytest warp_optix/tests
+pytest examples/neural_texture
 ```
 
 With a warm Warp kernel cache, the suite runs in a few seconds.
