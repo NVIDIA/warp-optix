@@ -5,6 +5,7 @@
 
 import ast
 import inspect
+import os
 import weakref
 from typing import Any
 
@@ -340,8 +341,9 @@ def test_program_errors_point_at_kernel_source():
     line = start + next(n for n, text in enumerate(lines) if "missing_symbol" in text)
     with pytest.raises(wp.WarpCodegenKeyError, match="missing_symbol") as error:
         wo.Pipeline(undefined_symbol)
-    # KeyError.__str__ quotes and escapes backslashes in Windows paths.
-    assert f"{__file__}:{line}:" in error.value.args[0]
+    # KeyError.__str__ quotes and escapes backslashes in Windows paths. Windows
+    # paths are case-insensitive, and the drive letter's case varies by launcher.
+    assert os.path.normcase(f"{__file__}:{line}:") in os.path.normcase(error.value.args[0])
 
 
 def test_programs_preserve_explicit_source_and_transformers():
