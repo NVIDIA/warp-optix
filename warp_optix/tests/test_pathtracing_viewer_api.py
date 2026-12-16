@@ -114,6 +114,7 @@ class _FakePathTracer:
                 mesh_index=mesh_id,
                 material_id=None,
                 visible=True,
+                double_sided=False,
                 transform=np.eye(4, dtype=np.float32),
             )
         )
@@ -121,6 +122,9 @@ class _FakePathTracer:
 
     def set_instance_visible(self, instance_id, visible):
         self.scene._instances[instance_id].visible = visible
+
+    def set_instance_double_sided(self, instance_id, double_sided):
+        self.scene._instances[instance_id].double_sided = bool(double_sided)
 
     def set_instance_transform_matrix(self, instance_id, matrix):
         self.scene._instances[instance_id].transform = np.asarray(matrix).copy()
@@ -408,6 +412,34 @@ def test_logged_instances_apply_up_axis_materials_and_frame_lifecycle():
     assert api.build_count == 1
     assert api.render_count == 1
     assert not viewer.is_running()
+
+
+def test_mesh_backface_culling_applies_to_its_instances():
+    api = _FakePathTracer()
+    viewer = ViewerBackend(device="cpu", headless=True, api=api)
+    points, indices = _triangle()
+    viewer.log_mesh("one_sided", points, indices)
+    viewer.log_mesh("two_sided", points, indices, backface_culling=False)
+    xform = np.array(((0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0),), dtype=np.float32)
+    scale = np.ones((1, 3), dtype=np.float32)
+
+    def double_sided():
+        return [instance.double_sided for instance in api.scene._instances]
+
+    viewer.log_instances("batch", "two_sided", np.repeat(xform, 2, axis=0), np.repeat(scale, 2, axis=0), None, None)
+    assert double_sided() == [True, True]
+    viewer.log_mesh("two_sided", points, indices)
+    assert double_sided() == [False, False]
+    viewer.log_mesh("two_sided", points, indices, backface_culling=False)
+    viewer.log_instances("batch", "one_sided", xform, scale, None, None)
+    assert double_sided() == [False, False]
+    viewer.log_instances("batch", "two_sided", np.repeat(xform, 3, axis=0), np.repeat(scale, 3, axis=0), None, None)
+    assert double_sided() == [True, True, True]
+
+    viewer.clear()
+    viewer.log_mesh("two_sided", points, indices)
+    viewer.log_instances("batch", "two_sided", xform, scale, None, None)
+    assert double_sided() == [False]
 
 
 def test_instance_visibility_and_cached_material_updates():

@@ -594,6 +594,15 @@ class Renderer:
         return self._tonemapper.output
 
     @property
+    def render_stream(self) -> wp.Stream:
+        """Return the CUDA stream that renders and tonemaps each frame.
+
+        Order device reads of :attr:`tonemapped_output` or
+        :attr:`linear_depth_output` after this stream.
+        """
+        return self._render_stream
+
+    @property
     def linear_depth_output(self):
         """Return the current positive view-space depth buffer."""
         return self._depth_buffer

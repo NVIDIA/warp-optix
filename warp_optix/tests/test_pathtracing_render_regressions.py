@@ -115,3 +115,37 @@ def test_instance_updates_refit_rebuild_tlas_and_produce_motion_vectors():
             assert np.isfinite(api.get_frame()).all()
     finally:
         api.close()
+
+
+def test_double_sided_instance_is_hit_from_behind_after_refit():
+    """A double-sided instance flag reaches traversal without rebuilding the scene."""
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device unavailable")
+    api = PathTracer(width=32, height=32, denoiser="none", enable_set=False, backface_culling=True)
+    api.initialize()
+    try:
+        material = api.create_emissive_material((1.0, 0.3, 0.05), intensity=2.0)
+        quad = np.asarray(((-0.3, -0.3, 0.0), (0.3, -0.3, 0.0), (0.3, 0.3, 0.0), (-0.3, 0.3, 0.0)), dtype=np.float32)
+        # Clockwise winding seen from the camera, so the camera sees the back face.
+        geometry = api.create_mesh(quad, np.asarray(((0, 2, 1), (0, 3, 2)), dtype=np.uint32), material_id=material)
+        instance = api.create_instance(geometry)
+        api.set_camera_look_at((0.0, 0.0, 2.0), (0.0, 0.0, 0.0))
+        api.build_scene()
+        api.set_use_procedural_sky(False)
+        api.set_environment_color((0.2, 0.2, 0.2))
+        assert api.render_stream is api.viewer.render_stream
+
+        def center_and_background():
+            api.render_frame()
+            frame = api.get_frame()[..., :3]
+            return frame[16, 16].copy(), frame[0, 0].copy()
+
+        culled, background = center_and_background()
+        api.set_instance_double_sided(instance, True)
+        api.rebuild_tlas()
+        double_sided, _ = center_and_background()
+
+        np.testing.assert_allclose(culled, background, atol=0.02)
+        assert np.max(np.abs(double_sided - background)) > 0.1
+    finally:
+        api.close()

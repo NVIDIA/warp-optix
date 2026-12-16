@@ -1192,6 +1192,20 @@ class Scene:
         if 0 <= instance_index < len(self._instances):
             self._instances[instance_index].material_id = material_id
 
+    def set_instance_double_sided(self, instance_index: int, double_sided: bool):
+        """Control whether triangle backfaces of one instance are culled.
+
+        A double-sided instance is hit from both sides even while backface
+        culling is enabled for the scene.
+        """
+        if 0 <= instance_index < len(self._instances):
+            value = bool(double_sided)
+            instance = self._instances[instance_index]
+            if instance.double_sided != value:
+                instance.double_sided = value
+                # Face culling is an instance flag, written when the instance records are created.
+                self._instance_records = None
+
     def set_instance_visible(self, instance_index: int, visible: bool):
         """Control whether one instance participates in traversal."""
         if 0 <= instance_index < len(self._instances):
