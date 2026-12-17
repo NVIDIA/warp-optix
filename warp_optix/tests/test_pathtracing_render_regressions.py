@@ -118,7 +118,7 @@ def test_instance_updates_refit_rebuild_tlas_and_produce_motion_vectors():
 
 
 def test_double_sided_instance_is_hit_from_behind_after_refit():
-    """A double-sided instance flag reaches traversal without rebuilding the scene."""
+    """Toggling culling preserves the device transform and refits the live TLAS."""
     if not wp.is_cuda_available():
         pytest.skip("CUDA device unavailable")
     api = PathTracer(width=32, height=32, denoiser="none", enable_set=False, backface_culling=True)
@@ -129,8 +129,19 @@ def test_double_sided_instance_is_hit_from_behind_after_refit():
         # Clockwise winding seen from the camera, so the camera sees the back face.
         geometry = api.create_mesh(quad, np.asarray(((0, 2, 1), (0, 3, 2)), dtype=np.uint32), material_id=material)
         instance = api.create_instance(geometry)
-        api.set_camera_look_at((0.0, 0.0, 2.0), (0.0, 0.0, 0.0))
+        api.set_instance_material(instance, material)
+        api.set_camera_look_at((5.0, 0.0, 2.0), (5.0, 0.0, 0.0))
         api.build_scene()
+        scene = api.scene
+        assert api.set_instance_transform_arrays(
+            wp.array([instance], dtype=wp.int32, device=scene.device),
+            wp.array([(5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)], dtype=wp.transform, device=scene.device),
+            wp.array([(1.0, 1.0, 1.0)], dtype=wp.vec3, device=scene.device),
+            np.eye(4, dtype=np.float32),
+        )
+        api.rebuild_tlas()
+        tlas = scene._ias
+        flags = scene._instance_flags.numpy().copy()
         api.set_use_procedural_sky(False)
         api.set_environment_color((0.2, 0.2, 0.2))
         assert api.render_stream is api.viewer.render_stream
@@ -145,7 +156,13 @@ def test_double_sided_instance_is_hit_from_behind_after_refit():
         api.rebuild_tlas()
         double_sided, _ = center_and_background()
 
+        assert scene._device_instance_transforms.numpy()[instance, 3] == 5.0
+        assert scene._ias is tlas
         np.testing.assert_allclose(culled, background, atol=0.02)
         assert np.max(np.abs(double_sided - background)) > 0.1
+
+        api.set_instance_double_sided(instance, False)
+        api.rebuild_tlas()
+        np.testing.assert_array_equal(scene._instance_flags.numpy(), flags)
     finally:
         api.close()

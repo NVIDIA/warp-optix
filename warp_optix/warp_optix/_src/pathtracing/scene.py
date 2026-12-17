@@ -178,6 +178,19 @@ def _update_device_instance_visibility(
 
 
 @wp.kernel
+def _update_device_instance_flag(
+    instance_index: int,
+    flag: wp.uint32,
+    enabled: bool,
+    flags: wp.array(dtype=wp.uint32),
+):
+    if enabled:
+        flags[instance_index] = flags[instance_index] | flag
+    else:
+        flags[instance_index] = flags[instance_index] & ~flag
+
+
+@wp.kernel
 def _write_instance_records(
     transforms: wp.array2d(dtype=wp.float32),
     traversables: wp.array(dtype=wp.uint64),
@@ -1203,8 +1216,19 @@ class Scene:
             instance = self._instances[instance_index]
             if instance.double_sided != value:
                 instance.double_sided = value
-                # Face culling is an instance flag, written when the instance records are created.
-                self._instance_records = None
+                # Reallocating the records would overwrite device-only transforms and masks.
+                if self._instance_flags is not None and instance_index < len(self._instance_flags):
+                    wp.launch(
+                        _update_device_instance_flag,
+                        dim=1,
+                        inputs=[
+                            instance_index,
+                            wp.uint32(wo.InstanceFlags.DISABLE_TRIANGLE_FACE_CULLING),
+                            value,
+                            self._instance_flags,
+                        ],
+                        device=self.device,
+                    )
 
     def set_instance_visible(self, instance_index: int, visible: bool):
         """Control whether one instance participates in traversal."""
