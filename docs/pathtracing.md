@@ -202,9 +202,14 @@ instancers, camera animation, or lights other than DomeLight.
 
 Triangle backfaces are culled for camera, bounce, and shadow rays by default.
 Pass `backface_culling=False` to `PathTracer` or `ViewerBackend`, or call
-`set_backface_culling(False)`, for two-sided traversal.
+`set_backface_culling(False)`, for two-sided traversal. To make individual
+instances two-sided instead, call `set_instance_double_sided(instance, True)`, or
+pass `backface_culling=False` to `ViewerBackend.log_mesh()` to apply it to every
+instance of that mesh.
 
-`PathTracer` submits ray-tracing launches directly on its rendering stream.
+`PathTracer` submits ray-tracing launches directly on its rendering stream,
+available as `render_stream`. Order device reads of `viewer.tonemapped_output`
+or `linear_depth_output` after that stream.
 OptiX launch capture is unsupported; `enable_cuda_graphs` logs a diagnostic
 and uses asynchronous launches. USD transform/TLAS device updates remain
 independently graph-capturable.

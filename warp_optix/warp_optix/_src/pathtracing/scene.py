@@ -178,6 +178,19 @@ def _update_device_instance_visibility(
 
 
 @wp.kernel
+def _update_device_instance_flag(
+    instance_index: int,
+    flag: wp.uint32,
+    enabled: bool,
+    flags: wp.array(dtype=wp.uint32),
+):
+    if enabled:
+        flags[instance_index] = flags[instance_index] | flag
+    else:
+        flags[instance_index] = flags[instance_index] & ~flag
+
+
+@wp.kernel
 def _write_instance_records(
     transforms: wp.array2d(dtype=wp.float32),
     traversables: wp.array(dtype=wp.uint64),
@@ -1191,6 +1204,31 @@ class Scene:
         """Override the material used by one instance."""
         if 0 <= instance_index < len(self._instances):
             self._instances[instance_index].material_id = material_id
+
+    def set_instance_double_sided(self, instance_index: int, double_sided: bool):
+        """Control whether triangle backfaces of one instance are culled.
+
+        A double-sided instance is hit from both sides even while backface
+        culling is enabled for the scene.
+        """
+        if 0 <= instance_index < len(self._instances):
+            value = bool(double_sided)
+            instance = self._instances[instance_index]
+            if instance.double_sided != value:
+                instance.double_sided = value
+                # Reallocating the records would overwrite device-only transforms and masks.
+                if self._instance_flags is not None and instance_index < len(self._instance_flags):
+                    wp.launch(
+                        _update_device_instance_flag,
+                        dim=1,
+                        inputs=[
+                            instance_index,
+                            wp.uint32(wo.InstanceFlags.DISABLE_TRIANGLE_FACE_CULLING),
+                            value,
+                            self._instance_flags,
+                        ],
+                        device=self.device,
+                    )
 
     def set_instance_visible(self, instance_index: int, visible: bool):
         """Control whether one instance participates in traversal."""

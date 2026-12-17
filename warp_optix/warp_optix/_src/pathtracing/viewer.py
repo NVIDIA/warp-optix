@@ -223,6 +223,7 @@ class ViewerBackend:
         self._texture_ids: dict[tuple, int] = {}
         self._device_transform_batches: dict[str, tuple[wp.array, wp.array, wp.array]] = {}
         self._device_material_batches: dict[str, tuple[wp.array, wp.array, wp.array]] = {}
+        self._double_sided_meshes: set[str] = set()
         self._default_color = (0.8, 0.8, 0.8)
         self._default_material = (0.5, 0.0, 0.0, 0.0)
 
@@ -621,8 +622,13 @@ class ViewerBackend:
         roughness: float | None = None,
         metallic: float | None = None,
     ):
-        """Register or update a mesh prototype."""
-        del hidden, backface_culling
+        """Register or update a mesh prototype for :meth:`log_instances`.
+
+        ``backface_culling=False`` makes every instance of this mesh double-sided,
+        including instances created later. ``hidden`` is accepted for protocol
+        compatibility; a prototype is rendered only through its instances.
+        """
+        del hidden
         self._ensure_initialized()
         name = self._qualify_name(name)
         points_np = np.ascontiguousarray(_as_numpy(points, np.float32).reshape(-1, 3))
@@ -652,6 +658,17 @@ class ViewerBackend:
             mesh_id = self._api.create_mesh(points_np, indices_np, normals_np, uvs_np, material_id)
             self._mesh_ids[name] = mesh_id
         self._scene_dirty = True
+
+        double_sided = not backface_culling
+        if double_sided != (name in self._double_sided_meshes):
+            if double_sided:
+                self._double_sided_meshes.add(name)
+            else:
+                self._double_sided_meshes.discard(name)
+            for batch in self._batches.values():
+                if batch.mesh_name == name:
+                    for instance_id in batch.instance_ids:
+                        self._api.set_instance_double_sided(instance_id, double_sided)
 
     def _instance_matrices(self, xforms, scales) -> np.ndarray:
         xforms_np = _as_numpy(xforms, np.float32).reshape(-1, 7)
@@ -705,15 +722,20 @@ class ViewerBackend:
         elif batch.mesh_name != mesh:
             batch.mesh_name = mesh
             batch.mesh_id = self._mesh_ids[mesh]
+            double_sided = mesh in self._double_sided_meshes
             for instance_id in batch.instance_ids:
                 self._api.scene._instances[instance_id].mesh_index = batch.mesh_id
+                self._api.set_instance_double_sided(instance_id, double_sided)
             self._scene_dirty = True
 
         previous_count = len(batch.instance_ids)
         while len(batch.instance_ids) < count:
             if len(self._api.scene._instances) >= self._max_instances:
                 raise RuntimeError(f"Viewer instance capacity exceeded ({self._max_instances})")
-            batch.instance_ids.append(self._api.create_instance(batch.mesh_id))
+            instance_id = self._api.create_instance(batch.mesh_id)
+            if mesh in self._double_sided_meshes:
+                self._api.set_instance_double_sided(instance_id, True)
+            batch.instance_ids.append(instance_id)
             self._scene_dirty = True
         instances_added = len(batch.instance_ids) != previous_count
 
@@ -958,6 +980,7 @@ class ViewerBackend:
         self._device_material_batches.clear()
         self._material_ids.clear()
         self._texture_ids.clear()
+        self._double_sided_meshes.clear()
         self._scene_dirty = False
         self._transforms_dirty = False
         self._materials_dirty = False

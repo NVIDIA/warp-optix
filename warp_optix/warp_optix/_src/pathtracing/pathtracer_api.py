@@ -200,6 +200,11 @@ class PathTracer:
         return self._viewer.linear_depth_output
 
     @property
+    def render_stream(self) -> wp.Stream:
+        """Return the CUDA stream that renders and tonemaps each frame."""
+        return self._viewer.render_stream
+
+    @property
     def render_resolution(self) -> tuple[int, int]:
         """Return the internal render resolution as ``(width, height)``."""
         return self._viewer.render_resolution
@@ -856,6 +861,10 @@ class PathTracer:
 
     def set_instance_visible(self, instance_id: int, visible: bool):
         self._require_scene().set_instance_visible(int(instance_id), bool(visible))
+
+    def set_instance_double_sided(self, instance_id: int, double_sided: bool):
+        """Disable triangle backface culling for one instance; see :meth:`Scene.set_instance_double_sided`."""
+        self._require_scene().set_instance_double_sided(int(instance_id), bool(double_sided))
 
     def create_instance_with_transform(
         self,
