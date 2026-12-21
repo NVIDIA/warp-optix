@@ -58,6 +58,34 @@ The supplemental extension adds the temporal models and guide-layer fields
 to the PyOptiX dependency's denoiser bindings. `OptixDenoiser` takes `device=`/`stream=` like other
 constructors and uses that device's implicit OptiX context.
 
+## ReSTIR GI
+
+For noisy indirect lighting at one sample per frame, enable diffuse path reuse
+when constructing a `PathTracer` or `Viewer`. It defaults to off.
+
+```python
+api = PathTracer(restir_gi=True, denoiser="dlss", dlss_quality="balanced")
+```
+
+Each diffuse receiver combines its fresh path with the previous sample at the
+reprojected pixel and two nearby pixels. A luminance-weighted reservoir picks
+one path. Reused paths get a visibility check from the current surface.
+Only fresh paths enter history, limiting stale lighting to one sample.
+DLSS Ray Reconstruction also keeps half the pixels on fresh paths to reduce
+correlated noise. Specular paths and reconstruction guides stay independent
+of the reservoir.
+
+This is a biased real-time estimator. It can lose energy near occluders or
+show stale lighting for a frame when geometry or lights move. Call
+`reset_temporal_history()` after cuts or abrupt lighting changes. Budget
+96 bytes per internal render pixel for the two history buffers. Leave it
+disabled for reference renders.
+
+Compare still and moving camera frames in the indirect skylight scene with
+`python examples/example_restir_gi.py --output sky`. Add `--lamp --output lit`
+for a warm sphere light, or use `--mode dlaa` or `--mode none` to compare
+native resolution reconstruction or raw sampling.
+
 ## DLSS Ray Reconstruction
 
 DLSS Ray Reconstruction (RR) denoises and, in its upscaling quality modes,

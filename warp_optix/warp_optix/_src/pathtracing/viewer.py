@@ -137,6 +137,7 @@ class ViewerBackend:
         denoiser: str | None = None,
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
+        restir_gi: bool = False,
     ):
         try:
             super().__init__()
@@ -195,6 +196,7 @@ class ViewerBackend:
             enable_set=enable_set,
             samples_per_frame=samples_per_frame,
             max_bounces=max_bounces,
+            restir_gi=restir_gi,
             direct_light_samples=direct_light_samples,
             enable_texture_mipmaps=enable_texture_mipmaps,
             backface_culling=backface_culling,

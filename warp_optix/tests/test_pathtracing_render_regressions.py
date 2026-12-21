@@ -166,3 +166,44 @@ def test_double_sided_instance_is_hit_from_behind_after_refit():
         np.testing.assert_array_equal(scene._instance_flags.numpy(), flags)
     finally:
         api.close()
+
+
+def test_restir_gi_reduces_variance_and_preserves_guides():
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device unavailable")
+
+    def render(enabled):
+        api = PathTracer(160, 96, denoiser="none", restir_gi=enabled, enable_set=False)
+        try:
+            api.initialize()
+            wall = api.create_diffuse_material((0.7, 0.6, 0.5))
+            api.add_box((-5, -3, -1), (5, 3, 0), wall)
+            api.add_box((-5, -3, 0), (-1, 3, 4), wall)
+            api.add_sphere((0.6, 0, 0.4), 0.4, 16, api.create_metallic_material((0.8, 0.7, 0.6)))
+            api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+            api.build_scene()
+            api.set_environment_color((1, 1, 1))
+            viewer = api._viewer
+            frames = []
+            for i in range(18):
+                if i == 17:
+                    api.reset_temporal_history()
+                api.render_frame()
+                wp.synchronize_stream(api.render_stream)
+                frames.append(viewer._color_buffer.numpy()[..., :3].copy())
+                if i == 8:
+                    guides = [
+                        getattr(viewer, f"_{name}_buffer").numpy().copy()
+                        for name in ("motion", "depth", "normal_roughness", "diffuse", "specular", "spec_hit_dist")
+                    ]
+            return np.stack(frames), guides
+        finally:
+            api.close()
+
+    baseline, expected = render(False)
+    reused, actual = render(True)
+    for a, b in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(a, b)
+    np.testing.assert_allclose(reused[[0, -1]], baseline[[0, -1]], atol=2e-5)
+    assert reused.mean() == pytest.approx(baseline.mean(), rel=0.03)
+    assert reused[1:-1].var(axis=0).mean() < 0.9 * baseline[1:-1].var(axis=0).mean()

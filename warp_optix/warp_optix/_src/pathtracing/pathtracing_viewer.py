@@ -175,6 +175,7 @@ class Renderer:
         denoiser: str | None = None,
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
+        restir_gi: bool = False,
     ):
         """
         Initialize the path tracing viewer.
@@ -190,6 +191,7 @@ class Renderer:
         self.frame_index = 0
         self.sample_index = 0
         self.accumulate_samples = accumulate_samples
+        self.restir_gi = restir_gi
         self.samples_per_frame = max(1, int(samples_per_frame))
         self.max_bounces = max(1, int(max_bounces))
         self._pipeline_max_bounces = self.max_bounces
@@ -691,6 +693,8 @@ class Renderer:
         """Create output buffers."""
         # HDR color buffer
         self._color_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
+        shape = (self._render_height, self._render_width) if self.restir_gi else (0, 0)
+        self._gi = [wp.empty(shape, dtype=pwk.GISample, device="cuda") for _ in range(2)]
         self._sky_lut_buffer = wp.empty((1024, 2048), dtype=wp.vec4, device="cuda")
         self._sky_lut_state = None
         self._accum_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
@@ -911,6 +915,8 @@ class Renderer:
             "width": self._render_width,
             "height": self._render_height,
             "frame_index": frame_index,
+            "gi_decorrelate": self._dlss_denoiser is not None,
+            "gi_history": frame_index > 0 and (frame_index != self.sample_index or not self._denoiser_reset_history),
             "max_bounces": self.max_bounces,
             "direct_light_samples": self.direct_light_samples,
             "russian_roulette_start_bounce": self.russian_roulette_start_bounce,
@@ -1054,6 +1060,8 @@ class Renderer:
             "packed_material_ids": scene._packed_material_ids,
             "textures": scene._texture_data,
             "color_output": self._color_buffer,
+            "gi_previous": self._gi[1 - frame_index % 2],
+            "gi_current": self._gi[frame_index % 2],
             "normal_roughness_output": self._normal_roughness_buffer,
             "motion_output": self._motion_buffer,
             "depth_output": self._depth_buffer,
@@ -1224,17 +1232,16 @@ class Renderer:
                 jitter=(-self._last_jitter[0], -self._last_jitter[1]),
                 reset=reset_temporal or self._denoiser_reset_history,
             )
-            self._denoiser_reset_history = False
             self._process_output(output, resize_final_to_render=False)
         elif self._optix_denoiser is not None:
             output = self._optix_denoiser.apply(
                 self._denoiser_inputs(frame),
                 reset=reset_temporal or self._denoiser_reset_history,
             )
-            self._denoiser_reset_history = False
             self._process_output(output, resize_final_to_render=False)
         else:
             self._process_output(frame, resize_final_to_render=True)
+        self._denoiser_reset_history = False
         self.sample_index += samples_this_frame
 
     def get_output(self) -> np.ndarray:

@@ -212,7 +212,22 @@ class DeviceCameraState:
 
 
 @wp.struct
+class GISample:
+    # A zero receiver normal marks an invalid sample. A zero endpoint normal
+    # denotes an environment direction instead of a world-space point.
+    pos: wp.vec3
+    endpoint: wp.vec3
+    value: wp.vec3
+    normal: wp.vec3h
+    end_normal: wp.vec3h
+
+
+@wp.struct
 class PathtraceLaunchParams:
+    gi_previous: wp.array2d(dtype=GISample)
+    gi_current: wp.array2d(dtype=GISample)
+    gi_history: wp.bool
+    gi_decorrelate: wp.bool
     tlas: wp.uint64
     width: wp.uint32
     height: wp.uint32
@@ -2487,6 +2502,28 @@ def _set_incident_medium_for_hit(hit: ShadedHitData, front_face: wp.uint32) -> S
 
 
 @wp.func
+def _visible(params: PathtraceLaunchParams, origin: wp.vec3, direction: wp.vec3, distance: float, flags: wp.uint32):
+    shadow = ShadowPayload()
+    shadow.visible = wp.uint32(0)
+    shadow.seed = wp.uint32(0)
+    wp.optix_trace(
+        params.tlas,
+        origin,
+        direction,
+        distance,
+        shadow,
+        0.001,
+        0.0,
+        wp.uint32(255),
+        wp.uint32(RayFlags.TERMINATE_ON_FIRST_HIT | RayFlags.DISABLE_CLOSESTHIT) | flags,
+        SECONDARY_RAY,
+        RAY_STRIDE,
+        SECONDARY_RAY,
+    )
+    return shadow.visible == wp.uint32(1)
+
+
+@wp.func
 def _sample_sphere_light_contribution(
     params: PathtraceLaunchParams,
     position: wp.vec3,
@@ -2541,24 +2578,8 @@ def _sample_sphere_light_contribution(
     if evaluated.pdf <= 1.0e-8:
         return contribution
 
-    shadow = ShadowPayload()
-    shadow.visible = wp.uint32(0)
-    shadow.seed = wp.uint32(0)
-    wp.optix_trace(
-        params.tlas,
-        _offset_ray_for_direction(position, material.Ng, sample.direction),
-        sample.direction,
-        wp.max(sample.distance - 0.001, 0.001),
-        shadow,
-        0.001,
-        0.0,
-        wp.uint32(255),
-        wp.uint32(RayFlags.TERMINATE_ON_FIRST_HIT | RayFlags.DISABLE_CLOSESTHIT),
-        SECONDARY_RAY,
-        RAY_STRIDE,
-        SECONDARY_RAY,
-    )
-    if shadow.visible == wp.uint32(1):
+    origin = _offset_ray_for_direction(position, material.Ng, sample.direction)
+    if _visible(params, origin, sample.direction, wp.max(sample.distance - 0.001, 0.001), wp.uint32(0)):
         bsdf = evaluated.bsdf_diffuse + evaluated.bsdf_glossy
         mis_weight = _power_heuristic(sample.pdf, evaluated.pdf)
         contribution = _mul_vec3(bsdf, sample.radiance) * (mis_weight / sample.pdf)
@@ -2783,6 +2804,101 @@ def _evaluate_material_from_payload(
     return out
 
 
+@wp.func
+def _resample_gi(
+    params: PathtraceLaunchParams,
+    x: int,
+    y: int,
+    motion: wp.vec2,
+    pos: wp.vec3,
+    normal: wp.vec3,
+    ng: wp.vec3,
+    distance: float,
+    endpoint: wp.vec3,
+    end_normal: wp.vec3,
+    incoming: wp.vec3,
+):
+    # Cache only fresh cosine-sampled paths. Feeding reservoir winners back
+    # into RR across frames produced persistent patches on diffuse walls.
+    r = GISample()
+    r.pos = pos
+    r.normal = wp.vec3h(normal)
+    r.endpoint = endpoint
+    r.end_normal = wp.vec3h(end_normal)
+    count = float(1.0)
+    reused = bool(False)
+    r.value = incoming
+    params.gi_current[y, x] = r
+    seed = _xxhash32(wp.uint32(x), wp.uint32(y), params.frame_index)
+    # Keep half the pixels independent of history for reconstruction.
+    if not params.gi_history or (params.gi_decorrelate and _rand01_from_seed(seed, wp.uint32(91)) < 0.5):
+        return incoming
+    total = _sky_rgb_luminance(incoming)
+    shift = _hash_u32(params.frame_index)
+    for i in range(3):
+        # Camera and object vectors are current-to-previous in render pixels.
+        dx = float(0.0)
+        dy = float(0.0)
+        if i > 0:
+            dx = 12.0 * _rand01_from_seed(shift, wp.uint32(2 * i)) - 6.0
+            dy = 12.0 * _rand01_from_seed(shift, wp.uint32(2 * i + 1)) - 6.0
+        u = x + int(wp.floor(motion[0] + dx + 0.5))
+        v = y + int(wp.floor(motion[1] + dy + 0.5))
+        if u < 0 or v < 0 or u >= int(params.width) or v >= int(params.height):
+            continue
+        q = params.gi_previous[v, u]
+        prev_normal = wp.vec3(q.normal)
+        if wp.dot(normal, prev_normal) < 0.95:
+            continue
+        delta = pos - q.pos
+        if wp.length(delta) > 0.06 * distance or wp.abs(wp.dot(delta, normal)) > 0.005 * distance:
+            continue
+        # Reconnect at the second vertex. Convert solid angle between
+        # receivers using the ratio of projected area / distance squared.
+        if _sky_rgb_luminance(q.value) <= 0.0:
+            count += 1.0
+            continue
+        n = wp.vec3(q.end_normal)
+        old_dir = q.endpoint
+        new_dir = q.endpoint
+        jacobian = float(1.0)
+        if wp.dot(n, n) > 0.0:
+            a = q.endpoint - q.pos
+            b = q.endpoint - pos
+            old_dir = wp.normalize(a)
+            new_dir = wp.normalize(b)
+            old_g = wp.dot(n, old_dir) * wp.dot(b, b)
+            new_g = wp.dot(n, new_dir) * wp.dot(a, a)
+            if old_g * new_g <= 0.0 or wp.dot(b, b) < 1.0e-5:
+                continue
+            jacobian = new_g / old_g
+            if jacobian < 0.25 or jacobian > 4.0:
+                continue
+        ratio = wp.max(0.0, wp.dot(normal, new_dir)) / wp.max(0.001, wp.dot(prev_normal, old_dir))
+        value = q.value * (ratio * jacobian)
+        weight = _sky_rgb_luminance(value)
+        total += weight
+        count += 1.0
+        if _rand01_from_seed(seed, wp.uint32(3 * i + 2)) * total < weight:
+            r.endpoint = q.endpoint
+            r.end_normal = q.end_normal
+            r.value = value
+            reused = True
+    # Normalize the selected RGB by its selection probability and candidate count.
+    r.value = r.value * (total / wp.max(1.0e-12, count * _sky_rgb_luminance(r.value)))
+    if reused:
+        origin = _offset_ray(pos, ng)
+        segment = r.endpoint - origin
+        n = wp.vec3(r.end_normal)
+        if wp.dot(n, n) == 0.0:
+            segment = r.endpoint * MISS_DISTANCE
+        if wp.dot(segment, ng) <= 0.0 or not _visible(
+            params, origin, wp.normalize(segment), wp.length(segment) - 0.001, _backface_culling_ray_flag(params)
+        ):
+            r.value = wp.vec3(0.0)
+    return r.value
+
+
 # The renderer enables fast math for every program through the pipeline's module options. This avoids the
 # precise sin/cos range reduction, which spills to local memory and uses fp64 instructions.
 @wo.kernel(kind=wo.ProgramKind.RAYGEN)
@@ -2797,6 +2913,7 @@ def primary_raygen(params: PathtraceLaunchParams):
     if x >= width or y >= height:
         return
 
+    use_gi = params.gi_current.shape[0] > 0
     rng = _xxhash32(wp.uint32(x), wp.uint32(y), params.frame_index)
 
     ray_origin = _compute_ray_origin(params)
@@ -2986,6 +3103,9 @@ def primary_raygen(params: PathtraceLaunchParams):
     pixel_center = _compute_pixel_center(params, x, y)
     dim = wp.vec2(wp.float32(width), wp.float32(height))
 
+    if use_gi and (hit_sky or not found_opaque_hit):
+        params.gi_current[y, x] = GISample()
+
     # Sky hit path (matches C++ early-out for hitSky).
     if hit_sky:
         sky_guide = _reinhard_max(psr_direct_radiance)
@@ -3122,28 +3242,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             eval_xi_z,
         )
         if bsdf_eval.pdf > 1.0e-6:
-            shadow = ShadowPayload()
-            shadow.visible = wp.uint32(0)
-            shadow.seed = wp.uint32(0)
-            shadow_origin = _offset_ray(hit_pos, pbr_mat.Ng)
-            wp.optix_trace(
-                params.tlas,
-                shadow_origin,
-                ls.direction,
-                MISS_DISTANCE,
-                shadow,
-                0.001,
-                0.0,
-                wp.uint32(255),
-                wp.uint32(
-                    wp.uint32(RayFlags.TERMINATE_ON_FIRST_HIT | RayFlags.DISABLE_CLOSESTHIT)
-                    | _backface_culling_ray_flag(params)
-                ),
-                SECONDARY_RAY,
-                RAY_STRIDE,
-                SECONDARY_RAY,
-            )
-            if shadow.visible == wp.uint32(1):
+            if _visible(params, _offset_ray(hit_pos, pbr_mat.Ng), ls.direction, MISS_DISTANCE, ray_flags):
                 mis_weight = _power_heuristic(ls.pdf, bsdf_eval.pdf)
                 bsdf_sum = bsdf_eval.bsdf_diffuse + bsdf_eval.bsdf_glossy
                 hdr_radiance = hdr_radiance + _mul_vec3(bsdf_sum, ls.radiance) * (mis_weight / ls.pdf)
@@ -3232,6 +3331,13 @@ def primary_raygen(params: PathtraceLaunchParams):
     depth = wp.int32(1)
     use_path_reg = (params.flags & FLAGS_USE_PATH_REGULARIZATION) != wp.uint32(0)
     max_roughness = float(0.0)  # noqa: UP018
+    reuse = use_gi and psr_depth == 0 and max_depth > 1 and sec_event_type == BSDF_EVENT_DIFFUSE_REFLECTION
+    endpoint = wp.vec3(0.0)
+    end_normal = wp.vec3(0.0)
+    if reuse:
+        # Cosine sampling cancels cosine/pi. Apply the receiver albedo after resampling.
+        sec_throughput = wp.vec3(1.0)
+        radiance = wp.vec3(0.0)
     while depth < max_depth:
         if bsdf_absorbed:
             break
@@ -3265,6 +3371,8 @@ def primary_raygen(params: PathtraceLaunchParams):
             path_length = wp.abs(t_sec)
 
         if miss:
+            if depth == 1:
+                endpoint = sec_direction
             env_color = _sample_environment(params, sec_direction)
             env_pdf = _environment_pdf_for_direction(params, sec_direction)
             mis_weight = _power_heuristic(bsdf_pdf, wp.max(env_pdf, 0.0001))
@@ -3298,6 +3406,9 @@ def primary_raygen(params: PathtraceLaunchParams):
             sec_pbr.roughness = max_roughness
 
         sec_hit_pos = sec_origin + sec_direction * t_sec
+        if depth == 1:
+            endpoint = sec_hit_pos
+            end_normal = sec_normal
         radiance = radiance + _mul_vec3(sec_throughput, sec_pbr.color)
 
         sec_base_color = sec_pbr.diffuse
@@ -3346,27 +3457,7 @@ def primary_raygen(params: PathtraceLaunchParams):
                 sec_eval_xi_z,
             )
             if sec_bsdf_eval.pdf > 1.0e-6:
-                sec_shadow = ShadowPayload()
-                sec_shadow.visible = wp.uint32(0)
-                sec_shadow.seed = wp.uint32(0)
-                wp.optix_trace(
-                    params.tlas,
-                    _offset_ray(sec_hit_pos, sec_pbr.Ng),
-                    sec_ls.direction,
-                    MISS_DISTANCE,
-                    sec_shadow,
-                    0.001,
-                    0.0,
-                    wp.uint32(255),
-                    wp.uint32(
-                        wp.uint32(RayFlags.TERMINATE_ON_FIRST_HIT | RayFlags.DISABLE_CLOSESTHIT)
-                        | _backface_culling_ray_flag(params)
-                    ),
-                    SECONDARY_RAY,
-                    RAY_STRIDE,
-                    SECONDARY_RAY,
-                )
-                if sec_shadow.visible == wp.uint32(1):
+                if _visible(params, _offset_ray(sec_hit_pos, sec_pbr.Ng), sec_ls.direction, MISS_DISTANCE, ray_flags):
                     sec_mis = _power_heuristic(sec_ls.pdf, sec_bsdf_eval.pdf)
                     sec_bsdf_sum = sec_bsdf_eval.bsdf_diffuse + sec_bsdf_eval.bsdf_glossy
                     sec_light_contrib = _mul_vec3(sec_bsdf_sum, sec_ls.radiance) * (sec_mis / sec_ls.pdf)
@@ -3464,6 +3555,19 @@ def primary_raygen(params: PathtraceLaunchParams):
         bsdf_pdf = wp.max(sec_sample.pdf, 0.0001)
         if not completed_thick_exit:
             depth = depth + wp.int32(1)
+
+    if reuse:
+        # Keep direct sphere hits local, counting a zero sample for GI.
+        direct = wp.vec3(0.0)
+        if wp.dot(end_normal, end_normal) == 0.0 and wp.dot(endpoint, endpoint) == 0.0:
+            direct = radiance
+            radiance = wp.vec3(0.0)
+        indirect = _resample_gi(
+            params, x, y, aux_motion, hit_pos, pbr_mat.normal, pbr_mat.Ng, psr_hit_dist, endpoint, end_normal, radiance
+        )
+        radiance = hdr_radiance + _mul_vec3(base_color, direct + indirect)
+    elif use_gi:
+        params.gi_current[y, x] = GISample()
 
     # Normal-incidence specular reflectance for the debug output.
     guide_f0 = _mul_vec3(
