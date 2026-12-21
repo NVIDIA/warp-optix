@@ -186,7 +186,6 @@ def _evaluate_backside_thin_transmission(output: wp.array(dtype=wp.vec4)):
         wp.vec3(1.0, 1.0, 1.0),
         0.0,
         0.1,
-        1.0,
         1,
         0.5,
     )

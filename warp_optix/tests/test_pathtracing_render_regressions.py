@@ -10,12 +10,13 @@ from warp_optix.pathtracing import PathTracer
 pytestmark = [pytest.mark.gpu, pytest.mark.render]
 
 
-def _new_gpu_api(width=64, height=48):
+def _new_gpu_api(width=64, height=48, *, max_bounces=4):
     if not wp.is_cuda_available():
         pytest.skip("CUDA device unavailable")
 
     api = PathTracer(
         width=width,
+        max_bounces=max_bounces,
         height=height,
         denoiser="none",
         enable_set=False,
@@ -493,3 +494,51 @@ def test_restir_reset_removes_previous_camera_with_multiple_samples():
     moved, motion = render(1)
     assert np.max(np.abs(motion)) > 1
     np.testing.assert_array_equal(moved, static)
+
+
+@pytest.mark.parametrize("target", ["lamp", "glass"])
+def test_tinted_mirror_matches_regular_path_tracing(target):
+    api = _new_gpu_api(max_bounces=10)
+    try:
+        mirror = api.create_metallic_material((0.5, 0.75, 1.0), roughness=0.0)
+        api.add_box((-4, -4, -1), (4, 4, 0), mirror)
+        api.set_camera_look_at((0, 0, 1), (0, 0, 0), fov=1)
+        if target == "lamp":
+            api.scene.add_light_sphere((0, 0, 3), 1, (1, 1, 1), 1)
+        else:
+            api.add_box((-4, -4, 2), (4, 4, 2.1), api.scene.materials.add_glass())
+        api.build_scene()
+        api.set_environment_color((0.0,) * 3 if target == "lamp" else (1.0,) * 3)
+        api.set_ray_budget(samples_per_frame=16)
+        colors = []
+        for psr in (False, True):
+            api._viewer.use_psr = psr
+            api.reset_temporal_history()
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            colors.append(api._viewer._accum_buffer.numpy()[..., :3].mean(axis=(0, 1)))
+        np.testing.assert_allclose(colors[0], (0.5, 0.75, 1.0), atol=0.03)
+        np.testing.assert_allclose(colors[1], colors[0], atol=0.01)
+    finally:
+        api.close()
+
+
+def test_baked_occlusion_preserves_direct_light_across_sample_counts():
+    api = _new_gpu_api()
+    try:
+        api.scene.set_gltf_textures([np.zeros((2, 2, 4), dtype=np.uint8)])
+        wall = api.scene.materials.add_gltf_material(
+            base_color=(0.8, 0.8, 0.8, 1), metallic=0, specular=0, occlusion_texture={"index": 0}
+        )
+        api.add_box((-2, -2, -1), (2, 2, 0), wall)
+        api.set_camera_look_at((0, 0, 1), (0, 0, 0), fov=1)
+        api.scene.add_light_sphere((0, 0, 3), 1.5, (1, 1, 1), 1)
+        api.build_scene()
+        api.set_environment_color((0.0,) * 3)
+        for count in (1, 8):
+            api.set_ray_budget(direct_light_samples=count, samples_per_frame=16)
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            assert api._viewer._accum_buffer.numpy()[..., :3].mean() == pytest.approx(0.2, rel=0.02)
+    finally:
+        api.close()

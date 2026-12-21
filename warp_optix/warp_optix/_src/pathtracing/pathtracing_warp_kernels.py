@@ -1991,7 +1991,6 @@ def _bsdf_evaluate(
     diffuse_transmission_color: wp.vec3,
     clearcoat: wp.float32,
     clearcoat_roughness: wp.float32,
-    occlusion: wp.float32,
     is_thin_walled: wp.int32,
     xi_z: wp.float32,
 ) -> BsdfEvalResult:
@@ -2152,10 +2151,6 @@ def _bsdf_evaluate(
         bsdf_scalar = prob * G12 * result.pdf
         result.pdf = result.pdf * prob * G1
         result.bsdf_glossy = tint * bsdf_scalar
-
-    # C++ bsdfEvaluate lines 1001-1002: apply occlusion
-    result.bsdf_diffuse = result.bsdf_diffuse * occlusion
-    result.bsdf_glossy = result.bsdf_glossy * occlusion
 
     return result
 
@@ -2613,7 +2608,6 @@ def _sample_sphere_light_contribution(
         material.diffuse_transmission_color,
         material.clearcoat,
         material.clearcoat_roughness,
-        material.occlusion,
         material.is_thin_walled,
         xi_lobe,
     )
@@ -2680,7 +2674,6 @@ def _direct_lighting(
                 pbr_mat.diffuse_transmission_color,
                 pbr_mat.clearcoat,
                 pbr_mat.clearcoat_roughness,
-                pbr_mat.occlusion,
                 pbr_mat.is_thin_walled,
                 eval_xi_z,
             )
@@ -3101,9 +3094,18 @@ def primary_raygen(params: PathtraceLaunchParams):
 
     psr_depth = wp.int32(0)
     max_psr_depth = wp.int32(5)
-    while psr_depth < max_psr_depth:
+    while psr_depth <= max_psr_depth:
         hitT = _payload_get_hitT(payload)
         hit_sky = wp.bool(hitT >= MISS_DISTANCE)
+
+        # Analytic lights are invisible to camera rays but visible in mirrors.
+        if psr_depth > 0 and params.sphere_light_count > wp.uint32(0):
+            emitter = _intersect_sphere_lights(params, origin, direction, hitT)
+            if emitter.index >= 0:
+                psr_direct_radiance = psr_direct_radiance + _mul_vec3(psr_throughput, emitter.radiance)
+                psr_hit_dist = psr_hit_dist + emitter.distance
+                hit_sky = wp.bool(True)
+                break
 
         if hit_sky:
             sky_color = _payload_get_normal(payload)
@@ -3141,7 +3143,7 @@ def primary_raygen(params: PathtraceLaunchParams):
         # C++ lines 273-277: non-mirror surface check
         use_psr = (params.flags & wp.uint32(2)) != wp.uint32(0)
         is_mirror_surface = wp.bool(False)
-        if pbr.valid == wp.uint32(1) and use_psr:
+        if pbr.valid == wp.uint32(1) and use_psr and psr_depth < max_psr_depth:
             is_mirror_surface = wp.bool(
                 pbr.roughness <= (MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS + 0.001) and pbr.metallic >= 1.0
             )
@@ -3152,7 +3154,6 @@ def primary_raygen(params: PathtraceLaunchParams):
 
         # C++ lines 280-308: mirror hit — accumulate PSR chain
         is_psr = wp.bool(True)
-        found_opaque_hit = wp.bool(True)
         psr_direct_radiance = psr_direct_radiance + _mul_vec3(psr_throughput, pbr.color)
 
         rng = _pcg_advance(rng)
@@ -3223,7 +3224,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             direction,
             1.0e32,
             payload,
-            0.01,
+            0.001,
             0.0,
             wp.uint32(255),
             ray_flags,
@@ -3308,10 +3309,9 @@ def primary_raygen(params: PathtraceLaunchParams):
         wp.sqrt(wp.max(guide_pbr.roughness, 0.0)),
     )
 
-    # Tint material by accumulated PSR mirror throughput (matches C++ lines 388-391).
-    base_color = _mul_vec3(pbr_mat.diffuse, psr_throughput)
+    base_color = pbr_mat.diffuse
     guide_base_color = _mul_vec3(guide_pbr.diffuse, psr_throughput)
-    specular_color = _mul_vec3(pbr_mat.specular, psr_throughput)
+    specular_color = pbr_mat.specular
     direct_lum = _mul_vec3(pbr_mat.color, psr_throughput) + psr_direct_radiance
 
     # Motion Vector Buffer (matches C++ reference behavior).
@@ -3644,7 +3644,8 @@ def primary_raygen(params: PathtraceLaunchParams):
         radiance = wp.vec3(0.0, 0.0, 0.0)
     if direct_lum[0] != direct_lum[0] or direct_lum[1] != direct_lum[1] or direct_lum[2] != direct_lum[2]:
         direct_lum = wp.vec3(0.0, 0.0, 0.0)
-    color = radiance + direct_lum
+    # Apply the mirror chain once to every lobe, including transmission.
+    color = _mul_vec3(psr_throughput, radiance) + direct_lum
 
     # Debug visualization modes (matches C++ outputMode enums).
     out_color = color
@@ -3666,7 +3667,7 @@ def primary_raygen(params: PathtraceLaunchParams):
     elif params.output_mode == 5:  # ROUGHNESS
         out_color = wp.vec3(aux_normal_roughness[3], aux_normal_roughness[3], aux_normal_roughness[3])
     elif params.output_mode == 6:  # DIFFUSE
-        out_color = base_color
+        out_color = guide_base_color
     elif params.output_mode == 7:  # SPECULAR (viewer uses metallic visualization)
         out_color = wp.vec3(pbr_mat.metallic, pbr_mat.metallic, pbr_mat.metallic)
     elif params.output_mode == 8:  # SPEC_HITDIST
