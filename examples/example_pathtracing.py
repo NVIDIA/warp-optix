@@ -22,17 +22,21 @@ glass_of_water and breakfast_room are downloaded on first use from Benedikt
 Bitterli's rendering resources (CC0 and CC BY 3.0).
 
 Runs:
+By default the example uses the settings that look best: DLSS Ray Reconstruction
+at max_quality when the GPU supports it, ReSTIR GI while moving, and full-resolution
+convergence after the camera rests for 0.5 s.
+
 - `python examples/example_pathtracing.py --scene chess`
 - `python examples/example_pathtracing.py --scene glass_chess`
 - `python examples/example_pathtracing.py --scene glass_of_water`
 - `python examples/example_pathtracing.py --scene breakfast_room`
-- `python examples/example_pathtracing.py --scene ajar_door --denoiser dlss --restir-gi --converge 0.5`
+- `python examples/example_pathtracing.py --scene ajar_door`
 - `python examples/example_pathtracing.py --scene hairball`
 - `python examples/example_pathtracing.py --scene arrowball`
 - `python examples/example_pathtracing.py --scene contact_lines`
 - `python examples/example_pathtracing.py --gltf scene.glb`
 - `python examples/example_pathtracing.py --usd scene.usd`
-- `python examples/example_pathtracing.py --denoiser dlss --restir-gi --converge 0.5`
+- `python examples/example_pathtracing.py --denoiser optix --no-restir-gi --no-converge`
 """
 
 from __future__ import annotations
@@ -46,7 +50,7 @@ import numpy as np
 import warp as wp
 from scenes import ajar_door, arrowball, chess, hairball, style
 from warp_optix.gl import GLInteropViewer
-from warp_optix.pathtracing import DEFAULT_VIEWER_HEIGHT, DEFAULT_VIEWER_WIDTH, PathTracer
+from warp_optix.pathtracing import DEFAULT_VIEWER_HEIGHT, DEFAULT_VIEWER_WIDTH, PathTracer, dlss_rr_available
 
 
 @dataclass
@@ -304,17 +308,28 @@ def _parse_args():
     parser.add_argument(
         "--dlss-quality",
         choices=("dlaa", "max_quality", "balanced", "max_perf", "ultra_performance"),
-        default="balanced",
+        default="max_quality",
     )
-    parser.add_argument("--denoiser", choices=("auto", "dlss", "optix", "none"), default="auto")
+    parser.add_argument(
+        "--denoiser",
+        choices=("auto", "dlss", "optix", "none"),
+        help="Denoiser (default: dlss when DLSS Ray Reconstruction is available, otherwise auto).",
+    )
     parser.add_argument("--exposure", type=float, help="Display exposure (default depends on the scene).")
-    parser.add_argument("--restir-gi", action="store_true", help="Reuse diffuse paths while the camera moves.")
+    parser.add_argument(
+        "--restir-gi",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reuse diffuse paths while the camera moves.",
+    )
     parser.add_argument(
         "--converge",
         type=float,
+        default=0.5,
         metavar="SECONDS",
-        help="Converge a reference image once the camera has been still this long (off by default).",
+        help="Converge a full-resolution image once the camera has been still this long.",
     )
+    parser.add_argument("--no-converge", dest="converge", action="store_const", const=None, help="Stay interactive.")
     parser.add_argument("--converge-max-samples", type=int, default=4096, help="Samples per converged image.")
     parser.add_argument(
         "--converge-denoiser",
@@ -338,6 +353,8 @@ def main():
         raise ValueError("width and height must be positive")
 
     wp.init()
+    if args.denoiser is None:
+        args.denoiser = "dlss" if dlss_rr_available() else "auto"
     options = SCENE_OPTIONS.get(args.scene, {}) if args.usd is None and args.gltf is None else {}
     api = PathTracer(
         width=args.width,

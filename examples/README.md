@@ -39,7 +39,7 @@ uv run python examples/example_pathtracing.py --scene contact_lines   # 100k Ope
 uv run python examples/example_pathtracing.py --scene glass_chess     # glass and gold pieces
 uv run python examples/example_pathtracing.py --scene glass_of_water  # downloaded on first use (CC0)
 uv run python examples/example_pathtracing.py --scene breakfast_room  # downloaded on first use (CC BY 3.0)
-uv run python examples/example_pathtracing.py --scene ajar_door --denoiser dlss --restir-gi --converge 0.5  # light from a hidden lamp after many bounces; converges when still
+uv run python examples/example_pathtracing.py --scene ajar_door       # light from a hidden lamp after many bounces
 uv run python examples/example_pathtracing.py --gltf scene.glb        # or --usd scene.usd
 ```
 
@@ -50,12 +50,16 @@ uv run python examples/example_pathtracing.py --gltf scene.glb        # or --usd
 
 Image credits and rendering details are in [docs/images/README.md](../docs/images/README.md).
 
-Common options: `--width`, `--height`, `--denoiser {auto,dlss,optix,none}`, `--exposure`,
-`--max-frames N`, `--screenshot out.png`. Run with `--help` for per-scene options.
+By default the example uses the settings that give the best-looking images:
+DLSS Ray Reconstruction at `max_quality` when the GPU and driver (R620 or newer)
+support it, ReSTIR GI while the camera moves, and full-resolution convergence
+after the camera rests for 0.5 s. Override them with `--denoiser {auto,dlss,optix,none}`,
+`--dlss-quality`, `--no-restir-gi`, and `--converge SECONDS` or `--no-converge`; see
+[DLSS Ray Reconstruction](../docs/pathtracing.md#dlss-ray-reconstruction) and
+[Converging a still view](../docs/pathtracing.md#converging-a-still-view).
 
-DLSS Ray Reconstruction (NVIDIA driver R620 or newer) is selected with
-`--denoiser dlss --dlss-quality balanced`; see
-[DLSS Ray Reconstruction](../docs/pathtracing.md#dlss-ray-reconstruction).
+Other common options: `--width`, `--height`, `--exposure`, `--max-frames N`,
+`--screenshot out.png`. Run with `--help` for per-scene options.
 
 ## Ray tracing with the core API
 
