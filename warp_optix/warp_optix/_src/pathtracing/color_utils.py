@@ -38,6 +38,21 @@ _SRGB_U8_TO_LINEAR_U8 = np.clip(
 ).astype(np.uint8)
 
 
+_SRGB_U8_TO_LINEAR_U16 = np.clip(
+    srgb_to_linear_rgb(np.arange(256, dtype=np.float64) * (1.0 / 255.0)) * 65535.0 + 0.5,
+    0.0,
+    65535.0,
+).astype(np.uint16)
+
+
 def srgb_to_linear_u8(rgb: np.ndarray) -> np.ndarray:
     """Convert integer sRGB values to quantized linear values exactly."""
     return _SRGB_U8_TO_LINEAR_U8[rgb]
+
+
+def srgb_to_linear_u16(rgb: np.ndarray) -> np.ndarray:
+    """Convert 8-bit sRGB values to 16-bit linear values.
+
+    Eight linear bits cannot represent dark sRGB values: codes 1-6 all decode to zero.
+    """
+    return _SRGB_U8_TO_LINEAR_U16[rgb]

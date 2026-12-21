@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import numpy as np
+import pytest
 import warp as wp
 from warp_optix._src.pathtracing.pathtracing_warp_kernels import (
     CompactMaterial,
@@ -39,6 +40,7 @@ def _evaluate_interpolated_tangent_frame(
         wp.vec2(0.0),
         wp.vec2(0.0),
         0.0,
+        wp.vec3(0.0, 1.0, 0.0),
     )
     output[index] = wp.vec4(wp.length(hit.T), wp.length(hit.B), wp.dot(hit.T, hit.B), wp.dot(hit.normal, hit.B))
     orientation[index] = wp.dot(hit.B, wp.cross(hit.normal, hit.T))
@@ -185,7 +187,6 @@ def _evaluate_backside_thin_transmission(output: wp.array(dtype=wp.vec4)):
         wp.vec3(1.0, 1.0, 1.0),
         0.0,
         0.1,
-        1.0,
         1,
         0.5,
     )
@@ -207,8 +208,8 @@ def _trace_authored_lamp_light(params: PathtraceLaunchParams, output: wp.array(d
 
 @wp.kernel
 def _filter_wool_normal_roughness(output: wp.array(dtype=wp.float32)):
-    output[0] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.0, 0.0, 1.0))
-    output[1] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.1, 0.0, 0.7))
+    output[0] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.0, 0.0, 1.0), wp.vec2(1.0, 1.0))
+    output[1] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.1, 0.0, 0.7), wp.vec2(1.0, 1.0))
 
 
 @wp.kernel
@@ -231,10 +232,9 @@ def test_material_f0_matches_dielectric_glass_and_metal_limits():
     np.testing.assert_allclose(metal, (0.2, 0.4, 0.8), rtol=1.0e-5)
 
 
-def test_sphere_light_matches_lambertian_solid_angle_integral():
+@pytest.mark.parametrize("distance, radius", [(2.0, 0.5), (100.0, 0.001)])
+def test_sphere_light_matches_lambertian_solid_angle_integral(distance, radius):
     """Match the analytic radiance of a centered sphere light on diffuse white."""
-    distance = 2.0
-    radius = 0.5
     albedo = 0.8
     radiance = np.asarray((5.0, 4.0, 3.0), dtype=np.float32)
 
@@ -258,7 +258,7 @@ def test_sphere_light_matches_lambertian_solid_angle_integral():
     # The cosine-weighted solid-angle integral of a centered spherical light
     # is pi*r^2/d^2; Lambert's 1/pi factor cancels pi.
     expected = radiance * albedo * (radius / distance) ** 2
-    np.testing.assert_allclose(output.numpy().mean(axis=0), expected, rtol=2.0e-5)
+    np.testing.assert_allclose(output.numpy().mean(axis=0, dtype=np.float64), expected, rtol=2.0e-5)
 
 
 def test_night_sky_contains_antipodal_moon_disk():

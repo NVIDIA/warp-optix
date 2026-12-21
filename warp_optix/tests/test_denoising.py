@@ -30,6 +30,9 @@ def _renderer(monkeypatch, mode):
     renderer._render_stream = object()
     renderer._optix_denoiser = None
     renderer._dlss_denoiser = None
+    renderer._converging = False
+    renderer._converge_denoiser = None
+    renderer._converge_dlss = None
     renderer._sync_prev_camera_matrices_to_current = lambda: None
     renderer._set_render_resolution = lambda w, h: (
         setattr(renderer, "_render_width", w),

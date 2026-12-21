@@ -69,6 +69,10 @@ class PathTracer:
         denoiser: str | None = None,
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
+        restir_gi: bool = False,
+        converge_after: float | None = None,
+        converge_max_samples: int = 4096,
+        converge_denoiser: str = "auto",
     ):
         self.width = int(width)
         self.height = int(height)
@@ -81,6 +85,10 @@ class PathTracer:
             accumulate_samples=False,
             samples_per_frame=samples_per_frame,
             max_bounces=max_bounces,
+            restir_gi=restir_gi,
+            converge_after=converge_after,
+            converge_max_samples=converge_max_samples,
+            converge_denoiser=converge_denoiser,
             direct_light_samples=direct_light_samples,
             russian_roulette_start_bounce=russian_roulette_start_bounce,
             enable_texture_mipmaps=enable_texture_mipmaps,
@@ -168,6 +176,42 @@ class PathTracer:
     @property
     def samples_per_frame(self) -> int:
         return int(self._viewer.samples_per_frame)
+
+    @property
+    def converge_after(self) -> float | None:
+        """Seconds of a still camera before progressive convergence starts, or None when disabled.
+
+        While converging, frames render at full resolution with plain path tracing
+        (no ReSTIR GI). ``converge_denoiser`` picks the reconstruction: DLSS at full
+        resolution on frames of several samples, or OptiX on the running average.
+        Only camera changes are detected: keep the scene static or call
+        :meth:`reset_convergence` after changing it.
+        """
+        return self._viewer.converge_after
+
+    @converge_after.setter
+    def converge_after(self, seconds: float | None) -> None:
+        self._viewer.converge_after = None if seconds is None else max(0.0, float(seconds))
+        self._viewer.reset_convergence()
+
+    @property
+    def converge_max_samples(self) -> int:
+        """Accumulated samples after which converging stops rendering (0 for no limit)."""
+        return self._viewer.converge_max_samples
+
+    @property
+    def converging(self) -> bool:
+        """Whether frames currently accumulate toward a converged image."""
+        return self._viewer.converging
+
+    @property
+    def converged_samples(self) -> int:
+        """Samples accumulated since convergence started."""
+        return self._viewer.converged_samples
+
+    def reset_convergence(self):
+        """Discard accumulated samples after a scene change and restart the still-camera timer."""
+        self._viewer.reset_convergence()
 
     @property
     def backface_culling(self) -> bool:

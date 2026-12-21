@@ -22,15 +22,21 @@ glass_of_water and breakfast_room are downloaded on first use from Benedikt
 Bitterli's rendering resources (CC0 and CC BY 3.0).
 
 Runs:
+By default the example uses the settings that look best: DLSS Ray Reconstruction
+at max_quality when the GPU supports it, ReSTIR GI while moving, and full-resolution
+convergence after the camera rests for 0.5 s.
+
 - `python examples/example_pathtracing.py --scene chess`
 - `python examples/example_pathtracing.py --scene glass_chess`
 - `python examples/example_pathtracing.py --scene glass_of_water`
 - `python examples/example_pathtracing.py --scene breakfast_room`
+- `python examples/example_pathtracing.py --scene ajar_door`
 - `python examples/example_pathtracing.py --scene hairball`
 - `python examples/example_pathtracing.py --scene arrowball`
 - `python examples/example_pathtracing.py --scene contact_lines`
 - `python examples/example_pathtracing.py --gltf scene.glb`
 - `python examples/example_pathtracing.py --usd scene.usd`
+- `python examples/example_pathtracing.py --denoiser optix --no-restir-gi --no-converge`
 """
 
 from __future__ import annotations
@@ -42,9 +48,9 @@ from pathlib import Path
 
 import numpy as np
 import warp as wp
-from scenes import arrowball, chess, hairball, style
+from scenes import ajar_door, arrowball, chess, hairball, style
 from warp_optix.gl import GLInteropViewer
-from warp_optix.pathtracing import DEFAULT_VIEWER_HEIGHT, DEFAULT_VIEWER_WIDTH, PathTracer
+from warp_optix.pathtracing import DEFAULT_VIEWER_HEIGHT, DEFAULT_VIEWER_WIDTH, PathTracer, dlss_rr_available
 
 
 @dataclass
@@ -194,6 +200,14 @@ def setup_breakfast_room(api: PathTracer, args) -> View:
     return _mitsuba_view(scene, speed=1.0, exposure=0.68)
 
 
+def setup_ajar_door(api: PathTracer, args) -> View:
+    position, yaw, pitch, fov = ajar_door.build(api)
+    api.build_scene()
+    # The rooms are closed; all light comes from the hidden lamp.
+    api.set_environment_color((0.0, 0.0, 0.0))
+    return View(position, yaw, pitch, fov, speed=1.5, exposure=0.68)
+
+
 def setup_hairball(api: PathTracer, args) -> View:
     segments = 5
     points, radii, segment_indices = hairball.generate_hair_ball(args.hair_count, segments)
@@ -264,6 +278,7 @@ SCENES = {
     "glass_chess": setup_glass_chess,
     "glass_of_water": setup_glass_of_water,
     "breakfast_room": setup_breakfast_room,
+    "ajar_door": setup_ajar_door,
     "hairball": setup_hairball,
     "arrowball": setup_arrowball,
     "contact_lines": setup_contact_lines,
@@ -274,6 +289,7 @@ SCENE_OPTIONS = {
     "glass_chess": {"max_bounces": 12},
     "glass_of_water": {"max_bounces": 16, "backface_culling": False},
     "breakfast_room": {"max_bounces": 8, "backface_culling": False},
+    "ajar_door": {"max_bounces": 16},
 }
 
 
@@ -292,10 +308,35 @@ def _parse_args():
     parser.add_argument(
         "--dlss-quality",
         choices=("dlaa", "max_quality", "balanced", "max_perf", "ultra_performance"),
-        default="balanced",
+        default="max_quality",
     )
-    parser.add_argument("--denoiser", choices=("auto", "dlss", "optix", "none"), default="auto")
+    parser.add_argument(
+        "--denoiser",
+        choices=("auto", "dlss", "optix", "none"),
+        help="Denoiser (default: dlss when DLSS Ray Reconstruction is available, otherwise auto).",
+    )
     parser.add_argument("--exposure", type=float, help="Display exposure (default depends on the scene).")
+    parser.add_argument(
+        "--restir-gi",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Reuse diffuse paths while the camera moves.",
+    )
+    parser.add_argument(
+        "--converge",
+        type=float,
+        default=0.5,
+        metavar="SECONDS",
+        help="Converge a full-resolution image once the camera has been still this long.",
+    )
+    parser.add_argument("--no-converge", dest="converge", action="store_const", const=None, help="Stay interactive.")
+    parser.add_argument("--converge-max-samples", type=int, default=4096, help="Samples per converged image.")
+    parser.add_argument(
+        "--converge-denoiser",
+        choices=("auto", "dlss", "optix"),
+        default="auto",
+        help="Reconstruction while converging (auto: DLSS if it is the interactive denoiser, else OptiX).",
+    )
     parser.add_argument("--hair-count", type=int, default=4000, help="Number of strands (hairball).")
     parser.add_argument("--arrow-count", type=int, default=1800, help="Number of arrows (arrowball).")
     parser.add_argument("--contact-count", type=int, default=100_000, help="Maximum number of lines (contact_lines).")
@@ -312,9 +353,19 @@ def main():
         raise ValueError("width and height must be positive")
 
     wp.init()
+    if args.denoiser is None:
+        args.denoiser = "dlss" if dlss_rr_available() else "auto"
     options = SCENE_OPTIONS.get(args.scene, {}) if args.usd is None and args.gltf is None else {}
     api = PathTracer(
-        width=args.width, height=args.height, denoiser=args.denoiser, dlss_quality=args.dlss_quality, **options
+        width=args.width,
+        height=args.height,
+        denoiser=args.denoiser,
+        dlss_quality=args.dlss_quality,
+        restir_gi=args.restir_gi,
+        converge_after=args.converge,
+        converge_max_samples=args.converge_max_samples,
+        converge_denoiser=args.converge_denoiser,
+        **options,
     )
     api.initialize()
 
@@ -353,6 +404,18 @@ def main():
     if lines is not None:
         lines.attach(viewer)
     controller = FreeCameraController(viewer, api, view)
+    convergence = None
+
+    def report_convergence():
+        nonlocal convergence
+        limit = api.converge_max_samples
+        state = "converged" if api.converging and limit and api.converged_samples >= limit else api.converging
+        if state != convergence:
+            convergence = state
+            if state == "converged":
+                print(f"[optix] converged: {api.converged_samples} samples")
+            else:
+                print(f"[optix] {'converging at full resolution' if state else 'interactive'}")
 
     def render(mapped_image: wp.array, frame: int, elapsed: float):
         nonlocal last_elapsed
@@ -361,6 +424,8 @@ def main():
         if lines is not None:
             lines.update(frame, elapsed)
         api.render_frame()
+        if args.converge is not None:
+            report_convergence()
         image = api.viewer.tonemapped_output
         wp.launch(_pack_display_rgba8, dim=image.shape, inputs=[image, mapped_image], device="cuda")
 

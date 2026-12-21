@@ -58,6 +58,126 @@ The supplemental extension adds the temporal models and guide-layer fields
 to the PyOptiX dependency's denoiser bindings. `OptixDenoiser` takes `device=`/`stream=` like other
 constructors and uses that device's implicit OptiX context.
 
+## ReSTIR GI
+
+For noisy indirect lighting at one sample per frame, enable diffuse path reuse
+when constructing a `PathTracer` or `Viewer`. It defaults to off.
+
+```python
+api = PathTracer(restir_gi=True, denoiser="dlss", dlss_quality="balanced")
+```
+
+Each diffuse receiver combines its fresh path with the previous sample at the
+reprojected pixel and two nearby pixels. A luminance-weighted reservoir picks
+one path. Reused paths get a visibility check from the current surface.
+Only fresh paths enter history, limiting stale lighting to one sample.
+DLSS Ray Reconstruction also keeps half the pixels on fresh paths to reduce
+correlated noise. Specular paths and reconstruction guides stay independent
+of the reservoir.
+
+This is a biased real-time estimator. It can lose energy near occluders or
+show stale lighting for a frame when geometry or lights move. Call
+`reset_temporal_history()` after cuts or abrupt lighting changes. Budget
+96 bytes per internal render pixel for the two history buffers. Leave it
+disabled for reference renders.
+
+In deep interiors, start with `PathTracer(restir_gi=True, max_bounces=10)`
+and try 14 if the result still looks underlit. The default budget of four
+can truncate paths before they reach a small opening. Russian roulette
+ends some paths early, so a higher limit only costs work on surviving
+paths. The final ray can still reach the environment or an analytic light
+without shading another surface. To adjust the budget interactively,
+construct with the highest depth you want and call
+`api.set_ray_budget(max_bounces=10)` to lower it.
+
+For camera adaptation, call `api.configure_auto_exposure(True)`. Leave
+exposure fixed when comparing lighting across different bounce limits.
+
+Compare still and moving camera frames in the indirect skylight scene with
+`python examples/example_restir_gi.py --output sky`. Add `--lamp --output lit`
+for a warm sphere light, or use `--mode dlaa` or `--mode none` to compare
+native resolution reconstruction or raw sampling. Both samplers use ten
+bounces in this example. Set `--max-bounces` to compare other depths.
+
+## Converging a still view
+
+Interactive reconstruction trades accuracy for speed. To get a reference-quality
+image whenever the camera rests, opt into progressive convergence. It is off
+by default.
+
+```python
+api = PathTracer(denoiser="dlss", restir_gi=True, converge_after=0.5)
+```
+
+After the camera has been still for `converge_after` seconds, the renderer
+switches to full output resolution and accumulates plain path-traced samples.
+ReSTIR GI is off during this phase because its bias and correlated samples
+would not average away. `converge_denoiser` picks how the samples become an
+image:
+
+- `"dlss"`: DLSS runs at full resolution (DLAA) on frames of 4 samples and
+  builds its own history. This gives the cleanest and sharpest image. Its
+  brightness stays within about 1.5% of the reference.
+- `"optix"`: OptiX denoises the running average of all samples. This converges
+  to the exact image, but low-sample denoising can look blotchy, and glossy
+  surfaces look smeared.
+- `"auto"` (default): DLSS when it is the interactive denoiser, otherwise OptiX.
+
+The display keeps the last interactive frame for the first 32 samples, until
+the reconstruction looks better. With `denoiser="none"` the raw average is shown
+from the first sample, and `converge_denoiser` has no effect. Rendering stops after
+`converge_max_samples` (default 4096, 0 for no limit). Moving the camera
+returns to interactive rendering immediately.
+
+Only camera changes are detected, so the scene must stay static while
+converging. Call `api.reset_convergence()` after editing geometry, materials, or
+lights. It keeps the interactive denoiser history, so an animated scene can call
+it every frame. Environment, sky, volume, resolution, and denoiser changes, as well as
+`reset_temporal_history()`, already restart convergence. The interactive
+viewer restarts it whenever simulation updates are logged, so simulations
+converge only while paused. The viewer's *Converge When Still* checkbox toggles
+the mode and sets the delay. `api.converging` and `api.converged_samples`
+report progress.
+
+With DLSS or OptiX 2x upscaling, converging reallocates the render buffers at
+full resolution, and the first convergence creates a full-resolution DLSS or
+OptiX denoiser that is kept for later ones. Expect a short pause when converging
+starts and extra GPU memory for the denoiser.
+
+## Daylight through windows
+
+Use `api.scene.materials.add_glass(ior=1.5)` for a single sheet. A smooth
+thin sheet transmits straight rays and filters direct light by its tint and
+Fresnel transmission. Use a closed mesh with outward-facing triangles for
+solid glass. For example, assign this material to a box with the actual pane
+dimensions in scene units.
+
+```python
+glass = api.scene.materials.add_gltf_material(
+    metallic=0.0,
+    roughness=0.0,
+    transmission=1.0,
+    ior=1.5,
+    thickness=0.01,
+    attenuation_color=(0.85, 0.96, 0.90),
+    attenuation_distance=1.0,
+)
+```
+
+Positive thickness selects solid refraction. The distance traveled in the
+mesh determines absorption. Model each pane as a separate closed solid with
+air between panes. Overlapping media and focused caustics are limitations.
+Solid glass relies on refracted paths to reach lights, so direct sun through
+solid windows can be noisy. Try `python examples/example_restir_gi.py --glass`
+to compare both samplers with a glazed skylight.
+
+Keep `direct_light_samples=1` for real time. Higher values sample the sky and
+analytic light set more often at each surface hit. They cost extra shadow rays
+and can help when several small lamps dominate the noise. With ReSTIR GI off,
+the renderer specializes the default one-sample lighting loop. Switching between
+one and multiple direct light samples can compile a second OptiX pipeline on
+first use. The renderer caches both pipelines until you close it.
+
 ## DLSS Ray Reconstruction
 
 DLSS Ray Reconstruction (RR) denoises and, in its upscaling quality modes,

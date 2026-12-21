@@ -62,9 +62,13 @@ class _FakePathTracer:
         self.emissive_material_intensity = 1.0
         self.usd_scene = None
         self.usd_load = None
+        self.convergence_resets = 0
 
     def initialize(self):
         return True
+
+    def reset_convergence(self):
+        self.convergence_resets += 1
 
     def set_use_procedural_sky(self, enabled):
         self.procedural_sky = enabled
@@ -360,6 +364,9 @@ def test_resize_releases_old_denoiser_before_native_reallocation(monkeypatch):
     viewer.denoiser = "none"
     viewer._optix_denoiser = SimpleNamespace(close=lambda: events.append(("close_denoiser",)))
     viewer._dlss_denoiser = None
+    viewer._converging = False
+    viewer._converge_denoiser = None
+    viewer._converge_dlss = None
     viewer.camera = SimpleNamespace(set_aspect_ratio=lambda width, height: events.append(("aspect", width, height)))
     viewer._tonemapper = SimpleNamespace(resize=lambda width, height: events.append(("tonemap", width, height)))
     viewer._sync_prev_camera_matrices_to_current = lambda: events.append(("camera",))
@@ -798,3 +805,20 @@ def test_cuda_instance_batches_reuse_materials_after_count_changes():
     assert all(instance.visible for instance in api.scene._instances)
     assert len(api.materials) == material_count
     assert api.build_count == 1
+
+
+def test_logged_scene_updates_restart_convergence():
+    api = _FakePathTracer()
+    viewer = ViewerBackend(device="cpu", headless=True, api=api)
+    points, indices = _triangle()
+    viewer.log_mesh("triangle", points, indices)
+    viewer._flush_scene()
+    assert api.convergence_resets == 1
+
+    viewer._flush_scene()
+    assert api.convergence_resets == 1
+
+    xforms = np.tile((0, 0, 0, 0, 0, 0, 1), (2, 1)).astype(np.float32)
+    viewer.log_instances("batch", "triangle", xforms, None, None, None)
+    viewer._flush_scene()
+    assert api.convergence_resets == 2

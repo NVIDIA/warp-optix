@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -67,6 +68,14 @@ class _CameraMatrices:
     right: tuple
     up: tuple
     tan_half_fov: float
+
+
+# Samples a denoised accumulation needs before it looks better than DLSS or temporal OptiX output.
+_CONVERGE_REVEAL_SAMPLES = 32
+# DLSS converges on frames of several samples: single samples are noisy enough that it loses about 6% of
+# the light, four keep it within about 1.5% of the reference.
+_CONVERGE_DLSS_SAMPLES_PER_FRAME = 4
+_CONVERGE_DENOISERS = ("auto", "dlss", "optix")
 
 
 @wp.kernel
@@ -175,6 +184,10 @@ class Renderer:
         denoiser: str | None = None,
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
+        restir_gi: bool = False,
+        converge_after: float | None = None,
+        converge_max_samples: int = 4096,
+        converge_denoiser: str = "auto",
     ):
         """
         Initialize the path tracing viewer.
@@ -182,6 +195,18 @@ class Renderer:
         Args:
             width: Render width
             height: Render height
+            converge_after: Opt-in progressive convergence. Once the camera has been
+                still for this many seconds, render at full resolution without ReSTIR GI
+                and refine the image until ``converge_max_samples``. ``None`` disables it.
+                The scene must stay static meanwhile; call
+                :meth:`reset_convergence` after changing it.
+            converge_max_samples: Stop path tracing once this many samples have
+                been rendered while converging (0 for no limit).
+            converge_denoiser: ``"dlss"`` runs DLSS at full resolution (DLAA) on frames
+                of several samples, which looks cleanest. ``"optix"`` averages all samples
+                and denoises the average with OptiX, which converges to the exact image.
+                ``"auto"`` uses DLSS when it is the interactive denoiser, otherwise OptiX.
+                With ``denoiser="none"`` convergence shows the raw average instead.
         """
         self.width = width
         self.height = height
@@ -190,6 +215,23 @@ class Renderer:
         self.frame_index = 0
         self.sample_index = 0
         self.accumulate_samples = accumulate_samples
+        self.restir_gi = restir_gi
+        self.converge_after = None if converge_after is None else max(0.0, float(converge_after))
+        self.converge_max_samples = max(0, int(converge_max_samples))
+        if converge_denoiser not in _CONVERGE_DENOISERS:
+            raise ValueError(f"converge_denoiser must be one of {_CONVERGE_DENOISERS}")
+        self.converge_denoiser = converge_denoiser
+        self._converging = False
+        self._converge_denoiser = None
+        self._converge_dlss = None
+        self._converge_dlss_active = False
+        self._converge_dlss_failed = False
+        self._converge_optix_failed = False
+        self._converge_guides = None
+        self._converge_output = None
+        self._still_camera_key = None
+        self._still_since = 0.0
+        self._clock = time.perf_counter
         self.samples_per_frame = max(1, int(samples_per_frame))
         self.max_bounces = max(1, int(max_bounces))
         self._pipeline_max_bounces = self.max_bounces
@@ -234,6 +276,7 @@ class Renderer:
         # OptiX state (initialized in build())
         self._device = None
         self._pipeline = None
+        self._pipelines = {}
 
         # Scene
         self._scene = None
@@ -370,7 +413,26 @@ class Renderer:
             self._optix_denoiser.close()
             self._optix_denoiser = None
 
+    def _release_convergence(self):
+        """End convergence and close the denoisers created for it."""
+        if self._converging:
+            self._converging = False
+            # A same-size reinitialization would not reallocate the disabled reservoirs.
+            self._create_gi_buffers()
+        self._converge_guides = None
+        self._converge_output = None
+        if self._converge_denoiser is not None:
+            self._converge_denoiser.close()
+        self._converge_denoiser = None
+        if self._converge_dlss is not None and self._converge_dlss is not self._dlss_denoiser:
+            self._converge_dlss.close()
+        self._converge_dlss = None
+        self._converge_dlss_active = False
+        self._converge_dlss_failed = False
+        self._converge_optix_failed = False
+
     def _destroy_denoisers(self):
+        self._release_convergence()
         self._destroy_optix_denoiser()
         if self._dlss_denoiser is not None:
             self._dlss_denoiser.close()
@@ -430,9 +492,7 @@ class Renderer:
 
     def _init_dlss_denoiser(self):
         """Create the DLSS Ray Reconstruction backend for an explicit 'dlss' selection."""
-        requirements = dlss_rr_requirements(self._render_stream.device)
-        if not requirements["supported"]:
-            raise RuntimeError(f"DLSS Ray Reconstruction unavailable: {requirements['reason']}")
+        self._init_dlss_requirements()
         self._dlss_denoiser = DlssDenoiser(
             output_size=(self.width, self.height),
             quality=self.dlss_quality,
@@ -458,7 +518,11 @@ class Renderer:
         russian_roulette_start_bounce: int | None = None,
         samples_per_frame: int | None = None,
     ) -> None:
-        """Adjust runtime ray budgets without rebuilding the OptiX pipeline."""
+        """Adjust runtime ray budgets without rebuilding the scene.
+
+        With ReSTIR GI off, switching between one and multiple direct light
+        samples can compile a second pipeline on first use. Both are cached.
+        """
         if max_bounces is not None:
             value = int(max_bounces)
             if value < 1 or value > self._pipeline_max_bounces:
@@ -467,11 +531,16 @@ class Renderer:
                     f"[1, {self._pipeline_max_bounces}]; construct the viewer with a "
                     "larger max_bounces value to raise the compiled limit"
                 )
+            if self.max_bounces != value:
+                self._reset_lighting_history()
             self.max_bounces = value
         if direct_light_samples is not None:
             value = int(direct_light_samples)
             if value < 1:
                 raise ValueError("direct_light_samples must be at least 1")
+            # Stored GI paths include MIS weights for the previous sample count.
+            if self.direct_light_samples != value:
+                self._reset_lighting_history()
             self.direct_light_samples = value
         if russian_roulette_start_bounce is not None:
             value = int(russian_roulette_start_bounce)
@@ -569,7 +638,7 @@ class Renderer:
         """
         env_map = EnvironmentMap()
         if env_map.load_from_file(hdr_path, scaling=scaling):
-            self._env_map = env_map
+            self._replace_environment(env_map)
         else:
             logger.warning("Failed to load HDR environment: %s", hdr_path)
 
@@ -581,12 +650,20 @@ class Renderer:
             color: RGB color values
         """
         env_map = EnvironmentMap()
-        if env_map.load_from_color(color):
-            self._env_map = env_map
+        if env_map.load_from_color(color, width=1, height=1):
+            self._replace_environment(env_map)
 
     def clear_environment_map(self):
         """Clear the HDR environment map and use procedural sky only."""
-        self._env_map = None
+        self._replace_environment(None)
+
+    def _replace_environment(self, env_map: EnvironmentMap | None):
+        self._env_map = env_map
+        self._reset_lighting_history()
+
+    def _reset_lighting_history(self):
+        self.frame_index = 0
+        self._denoiser_reset_history = True
 
     @property
     def tonemapped_output(self):
@@ -635,7 +712,7 @@ class Renderer:
             self._reset_launch_params()
             self._init_denoiser()
 
-            self._create_pipeline()
+            self._select_pipeline()
 
             logger.info("OptiX path tracing viewer build complete.")
         except BaseException:
@@ -691,6 +768,7 @@ class Renderer:
         """Create output buffers."""
         # HDR color buffer
         self._color_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
+        self._create_gi_buffers()
         self._sky_lut_buffer = wp.empty((1024, 2048), dtype=wp.vec4, device="cuda")
         self._sky_lut_state = None
         self._accum_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
@@ -706,6 +784,12 @@ class Renderer:
         self._spec_hit_dist_buffer = wp.zeros(
             (self._render_height, self._render_width), dtype=wp.float32, device="cuda"
         )
+
+    def _create_gi_buffers(self):
+        # Empty reservoirs disable ReSTIR GI; converged images use plain path tracing.
+        enabled = self.restir_gi and not self._converging
+        shape = (self._render_height, self._render_width) if enabled else (0, 0)
+        self._gi = [wp.empty(shape, dtype=pwk.GISample, device="cuda") for _ in range(2)]
 
     def _update_instance_transform_buffers(self):
         """Upload current instance transforms for motion vectors.
@@ -761,21 +845,30 @@ class Renderer:
                 stream=self._render_stream,
             )
 
-    def _create_pipeline(self):
-        """Create the OptiX pipeline with primary and shadow/visibility ray types.
+    def _select_pipeline(self):
+        """Select the OptiX pipeline for the current lighting budget.
 
         The scene takes each geometry's instance SBT offset from the same
         ``pwk.SBT`` layout. Bounces iterate in raygen, so hit and miss programs
         never trace recursively.
         """
+        # Cache both variants lazily so changing the ray budget never
+        # invalidates a pipeline still in use by an asynchronous launch.
+        raygen = (
+            pwk.single_sample_raygen if not self.restir_gi and self.direct_light_samples == 1 else pwk.primary_raygen
+        )
+        if raygen in self._pipelines:
+            self._pipeline = self._pipelines[raygen]
+            return
         self._pipeline = wo.Pipeline(
-            pwk.primary_raygen,
+            raygen,
             sbt=pwk.SBT,
             payload_words=19,
             graph_flags=wo.TraversableGraphFlags.ALLOW_SINGLE_LEVEL_INSTANCING,
             module_options={"fast_math": True},
             device=self._device,
         )
+        self._pipelines[raygen] = self._pipeline
 
     @staticmethod
     def _halton(index: int, base: int) -> float:
@@ -895,8 +988,15 @@ class Renderer:
 
         p = self._launch_params
         frame_index = self.sample_index if frame_index_override is None else int(frame_index_override)
-        if self.use_halton_jitter and self._optix_denoiser is None:
-            self._last_jitter = (self._halton(frame_index, 2) - 0.5, self._halton(frame_index, 3) - 0.5)
+        previous_jitter = self._last_jitter
+        if self.use_halton_jitter and (self._converging or self._optix_denoiser is None):
+            # DLSS is told one jitter per frame, so every sample of a frame shares it.
+            jitter_index = frame_index
+            if self._converge_dlss_active:
+                jitter_index = self.frame_index
+            elif self._dlss_denoiser is not None and not self._converging:
+                jitter_index = self.sample_index // self.samples_per_frame
+            self._last_jitter = (self._halton(jitter_index, 2) - 0.5, self._halton(jitter_index, 3) - 0.5)
         else:
             self._last_jitter = (0.0, 0.0)
         env_map = self._env_map
@@ -911,6 +1011,10 @@ class Renderer:
             "width": self._render_width,
             "height": self._render_height,
             "frame_index": frame_index,
+            "gi_decorrelate": self._dlss_denoiser is not None,
+            "gi_previous_jitter": previous_jitter,
+            "gi_reproject": frame_index == self.sample_index,
+            "gi_history": frame_index > 0 and (frame_index != self.sample_index or not self._denoiser_reset_history),
             "max_bounces": self.max_bounces,
             "direct_light_samples": self.direct_light_samples,
             "russian_roulette_start_bounce": self.russian_roulette_start_bounce,
@@ -956,31 +1060,7 @@ class Renderer:
                 setattr(p, name, value)
                 last[name] = value
 
-        sd = self.sky_sun_direction
-        sd_len = (sd[0] ** 2 + sd[1] ** 2 + sd[2] ** 2) ** 0.5
-        if sd_len > 1.0e-8:
-            sd = (sd[0] / sd_len, sd[1] / sd_len, sd[2] / sd_len)
-        # The lookup table depends only on these; the sun disk, glow, and grayscale apply at shading.
-        sky_lut_state = (
-            tuple(self.sky_rgb_unit_conversion),
-            float(self.sky_multiplier),
-            float(self.sky_haze),
-            float(self.sky_redblueshift),
-            float(self.sky_saturation),
-            float(self.sky_horizon_height),
-            tuple(self.sky_ground_color),
-            float(self.sky_horizon_blur),
-            tuple(self.sky_night_color),
-            tuple(sd),
-            int(self.sky_y_is_up),
-        )
-        sky_state = (
-            *sky_lut_state,
-            float(self.sky_sun_disk_intensity),
-            float(self.sky_sun_disk_scale),
-            float(self.sky_sun_glow_intensity),
-            float(self.sky_grayscale),
-        )
+        sd, sky_lut_state, sky_state = self._sky_states()
         if sky_state != self._sky_params_state:
             sky = pwk.PhysicalSkyParams()
             sky.rgb_unit_conversion = wp.vec3(*self.sky_rgb_unit_conversion)
@@ -1040,6 +1120,7 @@ class Renderer:
                 scene.instance_count,
                 pwk.TransformMatrix3x4,
             ),
+            "absorption": scene._absorption,
             "compact_materials": self._array_view(
                 "compact_materials", scene._compact_materials, scene.materials.count, pwk.CompactMaterial
             ),
@@ -1054,6 +1135,8 @@ class Renderer:
             "packed_material_ids": scene._packed_material_ids,
             "textures": scene._texture_data,
             "color_output": self._color_buffer,
+            "gi_previous": self._gi[1 - frame_index % 2],
+            "gi_current": self._gi[frame_index % 2],
             "normal_roughness_output": self._normal_roughness_buffer,
             "motion_output": self._motion_buffer,
             "depth_output": self._depth_buffer,
@@ -1129,6 +1212,17 @@ class Renderer:
                     device="cuda",
                     stream=self._render_stream,
                 )
+                if self._converge_guides is not None:
+                    for sample, accum in zip(
+                        (self._normal_roughness_buffer, self._diffuse_buffer), self._converge_guides, strict=True
+                    ):
+                        wp.launch(
+                            _accumulate_sample,
+                            dim=(self._render_height, self._render_width),
+                            inputs=[sample, accum, accum_sample_index],
+                            device="cuda",
+                            stream=self._render_stream,
+                        )
 
             if use_external_accum:
                 self.frame_index += 1
@@ -1180,6 +1274,35 @@ class Renderer:
         with wp.ScopedStream(self._render_stream):
             self._render_frame()
 
+    def _sky_states(self) -> tuple[tuple, tuple, tuple]:
+        """Return the normalized sun direction, the sky lookup-table state, and the full sky state."""
+        sd = self.sky_sun_direction
+        sd_len = (sd[0] ** 2 + sd[1] ** 2 + sd[2] ** 2) ** 0.5
+        if sd_len > 1.0e-8:
+            sd = (sd[0] / sd_len, sd[1] / sd_len, sd[2] / sd_len)
+        # The lookup table depends only on these; the sun disk, glow, and grayscale apply at shading.
+        sky_lut_state = (
+            tuple(self.sky_rgb_unit_conversion),
+            float(self.sky_multiplier),
+            float(self.sky_haze),
+            float(self.sky_redblueshift),
+            float(self.sky_saturation),
+            float(self.sky_horizon_height),
+            tuple(self.sky_ground_color),
+            float(self.sky_horizon_blur),
+            tuple(self.sky_night_color),
+            tuple(sd),
+            int(self.sky_y_is_up),
+        )
+        sky_state = (
+            *sky_lut_state,
+            float(self.sky_sun_disk_intensity),
+            float(self.sky_sun_disk_scale),
+            float(self.sky_sun_glow_intensity),
+            float(self.sky_grayscale),
+        )
+        return sd, sky_lut_state, sky_state
+
     def _render_frame(self):
         if self._pipeline is None:
             logger.error("Pipeline not built. Call build() first.")
@@ -1194,9 +1317,17 @@ class Renderer:
             if self.denoiser_error:
                 logger.warning("Denoiser fallback: %s", self.denoiser_error)
             self._denoiser_status_reported = True
+        self._select_pipeline()
         self._update_device_camera()
 
+        sky_state = self._sky_states()[2]
+        if self._sky_params_state is not None and sky_state != self._sky_params_state:
+            # Like an environment change, a new sky invalidates history and convergence.
+            self._reset_lighting_history()
         camera = self._camera_matrices()
+        if self._update_convergence(camera):
+            self._render_converging(camera)
+            return
         if self.sample_index == 0:
             # A reset frame has no previous frame: measure motion from this camera, not one set before it.
             self._prev_mvp = camera.view_proj
@@ -1224,18 +1355,203 @@ class Renderer:
                 jitter=(-self._last_jitter[0], -self._last_jitter[1]),
                 reset=reset_temporal or self._denoiser_reset_history,
             )
-            self._denoiser_reset_history = False
             self._process_output(output, resize_final_to_render=False)
         elif self._optix_denoiser is not None:
             output = self._optix_denoiser.apply(
                 self._denoiser_inputs(frame),
                 reset=reset_temporal or self._denoiser_reset_history,
             )
-            self._denoiser_reset_history = False
             self._process_output(output, resize_final_to_render=False)
         else:
             self._process_output(frame, resize_final_to_render=True)
+        self._denoiser_reset_history = False
         self.sample_index += samples_this_frame
+
+    @property
+    def converging(self) -> bool:
+        """Whether the still camera has switched rendering to progressive convergence."""
+        return self._converging
+
+    @property
+    def converged_samples(self) -> int:
+        """Samples accumulated since convergence started, or 0 while interactive."""
+        return self.sample_index if self._converging else 0
+
+    def reset_convergence(self):
+        """Restart the still-camera timer and drop accumulated samples after a scene change.
+
+        Interactive temporal history is kept, so animated scenes can call this every frame.
+        """
+        # The next frame treats the camera as moved: it stops converging and restarts the timer.
+        self._still_camera_key = None
+
+    def _interactive_render_size(self) -> tuple[int, int]:
+        if self._dlss_denoiser is not None:
+            return self._dlss_denoiser.width, self._dlss_denoiser.height
+        if self._optix_denoiser is not None:
+            return self._optix_denoiser.width, self._optix_denoiser.height
+        return self.width, self.height
+
+    def _update_convergence(self, camera: _CameraMatrices) -> bool:
+        """Track how long the camera has been still and return whether this frame converges."""
+        if (
+            self.converge_after is None
+            or self.output_mode != self.OUTPUT_FINAL
+            or self._device_camera_state is not None
+        ):
+            self._stop_converging()
+            self._still_camera_key = None
+            return False
+        now = self._clock()
+        # Every reset path (environment, volume, resolution, denoiser, reset_convergence) sets this flag.
+        if camera.key != self._still_camera_key or self._denoiser_reset_history:
+            self._still_camera_key = camera.key
+            self._still_since = now
+            self._stop_converging()
+            return False
+        if not self._converging and now - self._still_since >= self.converge_after:
+            self._start_converging()
+        return self._converging
+
+    def _start_converging(self):
+        self._converging = True
+        self._set_render_resolution(self.width, self.height)
+        self._create_gi_buffers()
+        self._converge_output = None
+        self._converge_dlss_active = self._use_converge_dlss()
+        if not self._converge_dlss_active and self._converge_optix() is not None:
+            # Average the guides too, so they match the antialiased color OptiX denoises.
+            shape = (self._render_height, self._render_width)
+            self._converge_guides = tuple(wp.zeros(shape, dtype=wp.vec4, device="cuda") for _ in range(2))
+        self.sample_index = 0
+        self.frame_index = 0
+        self._denoiser_reset_history = False
+
+    def _use_converge_dlss(self) -> bool:
+        """Select DLSS for convergence and make sure a full-resolution instance exists."""
+        if self._temporal_denoiser is None:
+            return False
+        wanted = self.converge_denoiser
+        if wanted == "optix" or (wanted == "auto" and self._dlss_denoiser is None) or self._converge_dlss_failed:
+            return False
+        if self._converge_dlss is None:
+            interactive = self._dlss_denoiser
+            if interactive is not None and (interactive.width, interactive.height) == (self.width, self.height):
+                self._converge_dlss = interactive
+            else:
+                try:
+                    self._init_dlss_requirements()
+                    self._converge_dlss = DlssDenoiser(
+                        output_size=(self.width, self.height), quality="dlaa", stream=self._render_stream
+                    )
+                except Exception as exc:
+                    logger.warning("Converging with OptiX: DLSS at full resolution is unavailable: %s", exc)
+                    self._converge_dlss_failed = True
+                    return False
+        return True
+
+    def _converge_optix(self) -> OptixDenoiser | None:
+        """Return the full-resolution OptiX denoiser for the running average, creating it on first use."""
+        if self._temporal_denoiser is None or self._converge_optix_failed:
+            return None
+        interactive = self._optix_denoiser
+        if interactive is not None and (interactive.width, interactive.height) == (self.width, self.height):
+            return interactive
+        if self._converge_denoiser is None:
+            try:
+                self._converge_denoiser = OptixDenoiser(self.width, self.height, stream=self._render_stream)
+            except Exception as exc:
+                logger.warning("Converging without denoising: OptiX initialization failed: %s", exc)
+                self._converge_optix_failed = True
+        return self._converge_denoiser
+
+    def _init_dlss_requirements(self):
+        requirements = dlss_rr_requirements(self._render_stream.device)
+        if not requirements["supported"]:
+            raise RuntimeError(f"DLSS Ray Reconstruction unavailable: {requirements['reason']}")
+
+    def _stop_converging(self):
+        if not self._converging:
+            return
+        self._converging = False
+        self._converge_dlss_active = False
+        self._converge_guides = None
+        self._converge_output = None
+        self._set_render_resolution(*self._interactive_render_size())
+        self._create_gi_buffers()
+        self.sample_index = 0
+        self.frame_index = 0
+        # Reconstruction history stopped when convergence began.
+        self._denoiser_reset_history = True
+        self._sync_prev_camera_matrices_to_current()
+
+    def _converge_reveal_samples(self) -> int:
+        reveal = _CONVERGE_REVEAL_SAMPLES
+        if self.converge_max_samples:
+            reveal = min(reveal, self.converge_max_samples)
+        return reveal
+
+    def _render_converging(self, camera: _CameraMatrices):
+        if self._converge_dlss_active:
+            self._render_converging_dlss(camera)
+        else:
+            self._render_converging_average(camera)
+
+    def _remaining_converge_samples(self, samples: int) -> int:
+        if self.converge_max_samples:
+            return min(samples, self.converge_max_samples - self.sample_index)
+        return samples
+
+    def _launch_converge_samples(self, samples: int, accumulate: bool, camera: _CameraMatrices) -> wp.array:
+        self._prev_mvp = camera.view_proj
+        self._update_instance_transform_buffers()
+        frame = self._launch_samples(samples, accumulate, camera=camera)
+        self._snapshot_instance_transforms()
+        return frame
+
+    def _render_converging_dlss(self, camera: _CameraMatrices):
+        """Feed full-resolution DLSS frames of several samples; it accumulates history itself."""
+        samples = self._remaining_converge_samples(max(self.samples_per_frame, _CONVERGE_DLSS_SAMPLES_PER_FRAME))
+        if samples > 0:
+            frame = self._launch_converge_samples(samples, False, camera)
+            output = self._converge_dlss.apply(
+                self._denoiser_inputs(frame),
+                view_matrix=np.asarray(camera.view, dtype=np.float32).reshape(4, 4),
+                projection_matrix=np.asarray(camera.proj, dtype=np.float32).reshape(4, 4),
+                jitter=(-self._last_jitter[0], -self._last_jitter[1]),
+                reset=self.sample_index == 0,
+            )
+            self.sample_index += samples
+            self.frame_index += 1
+            if self.sample_index < self._converge_reveal_samples():
+                # Fresh DLSS history looks worse than the interactive frame it replaces.
+                return
+            self._converge_output = output
+        if self._converge_output is not None:
+            self._process_output(self._converge_output, resize_final_to_render=False)
+
+    def _render_converging_average(self, camera: _CameraMatrices):
+        """Accumulate full-resolution samples and denoise the running average with OptiX."""
+        samples = self._remaining_converge_samples(self.samples_per_frame)
+        if samples > 0:
+            frame = self._launch_converge_samples(samples, True, camera)
+            self.sample_index += samples
+            denoiser = self._converge_optix()
+            if denoiser is not None:
+                if self.sample_index < self._converge_reveal_samples():
+                    # A few denoised samples look worse than the interactive reconstruction they
+                    # replace, so the display keeps the last interactive frame until then.
+                    return
+                normal, albedo = self._converge_guides
+                inputs = DenoiserInputs(
+                    color=frame, normal=normal, albedo=albedo, motion=self._motion_buffer, depth=self._depth_buffer
+                )
+                # Each call denoises the whole average; history would only lag behind it.
+                frame = denoiser.apply(inputs, reset=True)
+            self._converge_output = frame
+        if self._converge_output is not None:
+            # Lowering converge_max_samples before the reveal leaves nothing new to show.
+            self._process_output(self._converge_output, resize_final_to_render=False)
 
     def get_output(self) -> np.ndarray:
         """Get the current output as a numpy array."""
@@ -1259,8 +1575,9 @@ class Renderer:
         self._destroy_denoisers()
         # Close explicitly rather than relying on refcounting: other objects
         # (e.g. a UsdScene handle held by the caller) may still reference the scene.
-        if self._pipeline is not None:
-            self._pipeline.close()
+        for pipeline in self._pipelines.values():
+            pipeline.close()
+        self._pipelines.clear()
         if self._scene is not None:
             self._scene.close()
         self._device = None
