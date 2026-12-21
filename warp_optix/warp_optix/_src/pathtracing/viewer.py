@@ -138,6 +138,8 @@ class ViewerBackend:
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
         restir_gi: bool = False,
+        converge_after: float | None = None,
+        converge_max_samples: int = 4096,
     ):
         try:
             super().__init__()
@@ -184,6 +186,8 @@ class ViewerBackend:
         self._fps_frame_count = 0
         self._fps_window_start = time.perf_counter()
 
+        # Delay restored when the UI re-enables convergence.
+        self._converge_after_setting = 0.5 if converge_after is None else max(0.0, float(converge_after))
         self.screenshot_output_path: str | None = None
         self._last_screenshot_path: Path | None = None
 
@@ -197,6 +201,8 @@ class ViewerBackend:
             samples_per_frame=samples_per_frame,
             max_bounces=max_bounces,
             restir_gi=restir_gi,
+            converge_after=converge_after,
+            converge_max_samples=converge_max_samples,
             direct_light_samples=direct_light_samples,
             enable_texture_mipmaps=enable_texture_mipmaps,
             backface_culling=backface_culling,
@@ -365,6 +371,20 @@ class ViewerBackend:
 
     def set_denoiser(self, denoiser: str, *, optix_upscale: bool | None = None, dlss_quality: str | None = None):
         self._api.set_denoiser(denoiser, optix_upscale=optix_upscale, dlss_quality=dlss_quality)
+
+    def _ui_convergence_controls(self, imgui):
+        enabled = self._api.converge_after is not None
+        changed, enabled = imgui.checkbox("Converge When Still", enabled)
+        if changed:
+            self._api.converge_after = self._converge_after_setting if enabled else None
+        if enabled:
+            changed, seconds = imgui.slider_float("Still Delay (s)", self._api.converge_after, 0.0, 5.0)
+            if changed:
+                self._api.converge_after = self._converge_after_setting = seconds
+            if self._api.converging:
+                limit = self._api.converge_max_samples
+                total = f"/{limit}" if limit else ""
+                imgui.text(f"Converging: {self._api.converged_samples}{total} samples")
 
     def _ui_denoiser_controls(self, imgui):
         imgui.text(f"Denoiser: {self.active_denoiser}")
@@ -865,6 +885,9 @@ class ViewerBackend:
             self._picking._apply_picking_force(state)
 
     def _flush_scene(self):
+        if self._scene_dirty or self._transforms_dirty or self._materials_dirty:
+            # Convergence assumes a static scene; logged updates restart it.
+            self._api.reset_convergence()
         if self._scene_dirty:
             self._api.build_scene()
             for (
@@ -1364,6 +1387,7 @@ class ViewerBackend:
                 imgui.text(f"Instances: {sum(len(batch.instance_ids) for batch in self._batches.values())}")
                 imgui.text(f"Materials: {len(self._material_ids)}")
                 self._ui_denoiser_controls(imgui)
+                self._ui_convergence_controls(imgui)
 
                 changed, paused = imgui.checkbox("Pause", self.paused)
                 if changed:

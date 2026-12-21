@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -67,6 +68,10 @@ class _CameraMatrices:
     right: tuple
     up: tuple
     tan_half_fov: float
+
+
+# Samples a denoised accumulation needs before it looks better than DLSS or temporal OptiX output.
+_CONVERGE_REVEAL_SAMPLES = 32
 
 
 @wp.kernel
@@ -176,6 +181,8 @@ class Renderer:
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
         restir_gi: bool = False,
+        converge_after: float | None = None,
+        converge_max_samples: int = 4096,
     ):
         """
         Initialize the path tracing viewer.
@@ -183,6 +190,13 @@ class Renderer:
         Args:
             width: Render width
             height: Render height
+            converge_after: Opt-in progressive convergence. Once the camera has been
+                still for this many seconds, render at full resolution, accumulate
+                samples, and denoise the accumulation with OptiX. ``None`` disables it.
+                The scene must stay static meanwhile; call
+                :meth:`reset_convergence` after changing it.
+            converge_max_samples: Stop path tracing once this many samples have
+                accumulated (0 for no limit).
         """
         self.width = width
         self.height = height
@@ -192,6 +206,15 @@ class Renderer:
         self.sample_index = 0
         self.accumulate_samples = accumulate_samples
         self.restir_gi = restir_gi
+        self.converge_after = None if converge_after is None else max(0.0, float(converge_after))
+        self.converge_max_samples = max(0, int(converge_max_samples))
+        self._converging = False
+        self._converge_denoiser = None
+        self._converge_guides = None
+        self._converge_output = None
+        self._still_camera_key = None
+        self._still_since = 0.0
+        self._clock = time.perf_counter
         self.samples_per_frame = max(1, int(samples_per_frame))
         self.max_bounces = max(1, int(max_bounces))
         self._pipeline_max_bounces = self.max_bounces
@@ -373,6 +396,15 @@ class Renderer:
             self._optix_denoiser = None
 
     def _destroy_denoisers(self):
+        if getattr(self, "_converging", False):
+            self._converging = False
+            # A same-size reinitialization would not reallocate the disabled reservoirs.
+            self._create_gi_buffers()
+        self._converge_guides = None
+        self._converge_output = None
+        if getattr(self, "_converge_denoiser", None) is not None:
+            self._converge_denoiser.close()
+        self._converge_denoiser = None
         self._destroy_optix_denoiser()
         if self._dlss_denoiser is not None:
             self._dlss_denoiser.close()
@@ -706,8 +738,7 @@ class Renderer:
         """Create output buffers."""
         # HDR color buffer
         self._color_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
-        shape = (self._render_height, self._render_width) if self.restir_gi else (0, 0)
-        self._gi = [wp.empty(shape, dtype=pwk.GISample, device="cuda") for _ in range(2)]
+        self._create_gi_buffers()
         self._sky_lut_buffer = wp.empty((1024, 2048), dtype=wp.vec4, device="cuda")
         self._sky_lut_state = None
         self._accum_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
@@ -723,6 +754,12 @@ class Renderer:
         self._spec_hit_dist_buffer = wp.zeros(
             (self._render_height, self._render_width), dtype=wp.float32, device="cuda"
         )
+
+    def _create_gi_buffers(self):
+        # Empty reservoirs disable ReSTIR GI; converged images use plain path tracing.
+        enabled = self.restir_gi and not self._converging
+        shape = (self._render_height, self._render_width) if enabled else (0, 0)
+        self._gi = [wp.empty(shape, dtype=pwk.GISample, device="cuda") for _ in range(2)]
 
     def _update_instance_transform_buffers(self):
         """Upload current instance transforms for motion vectors.
@@ -913,10 +950,10 @@ class Renderer:
         p = self._launch_params
         frame_index = self.sample_index if frame_index_override is None else int(frame_index_override)
         previous_jitter = self._last_jitter
-        if self.use_halton_jitter and self._optix_denoiser is None:
+        if self.use_halton_jitter and (self._converging or self._optix_denoiser is None):
             # DLSS is told one jitter per frame, so every sample of a frame shares it.
             jitter_index = frame_index
-            if self._dlss_denoiser is not None:
+            if self._dlss_denoiser is not None and not self._converging:
                 jitter_index = self.sample_index // self.samples_per_frame
             self._last_jitter = (self._halton(jitter_index, 2) - 0.5, self._halton(jitter_index, 3) - 0.5)
         else:
@@ -1158,6 +1195,18 @@ class Renderer:
                     device="cuda",
                     stream=self._render_stream,
                 )
+                if self._converging:
+                    # Average the guides too, so they match the antialiased color.
+                    for sample, accum in zip(
+                        (self._normal_roughness_buffer, self._diffuse_buffer), self._converge_guides, strict=True
+                    ):
+                        wp.launch(
+                            _accumulate_sample,
+                            dim=(self._render_height, self._render_width),
+                            inputs=[sample, accum, accum_sample_index],
+                            device="cuda",
+                            stream=self._render_stream,
+                        )
 
             if use_external_accum:
                 self.frame_index += 1
@@ -1226,6 +1275,9 @@ class Renderer:
         self._update_device_camera()
 
         camera = self._camera_matrices()
+        if self._update_convergence(camera):
+            self._render_converging(camera)
+            return
         if self.sample_index == 0:
             # A reset frame has no previous frame: measure motion from this camera, not one set before it.
             self._prev_mvp = camera.view_proj
@@ -1264,6 +1316,111 @@ class Renderer:
             self._process_output(frame, resize_final_to_render=True)
         self._denoiser_reset_history = False
         self.sample_index += samples_this_frame
+
+    @property
+    def converging(self) -> bool:
+        """Whether the still camera has switched rendering to progressive convergence."""
+        return self._converging
+
+    @property
+    def converged_samples(self) -> int:
+        """Samples accumulated since convergence started, or 0 while interactive."""
+        return self.sample_index if self._converging else 0
+
+    def reset_convergence(self):
+        """Restart the still-camera timer and drop accumulated samples after a scene change."""
+        self._denoiser_reset_history = True
+
+    def _interactive_render_size(self) -> tuple[int, int]:
+        if self._dlss_denoiser is not None:
+            return self._dlss_denoiser.width, self._dlss_denoiser.height
+        if self._optix_denoiser is not None:
+            return self._optix_denoiser.width, self._optix_denoiser.height
+        return self.width, self.height
+
+    def _update_convergence(self, camera: _CameraMatrices) -> bool:
+        """Track how long the camera has been still and return whether this frame converges."""
+        if (
+            self.converge_after is None
+            or self.output_mode != self.OUTPUT_FINAL
+            or self._device_camera_state is not None
+        ):
+            self._stop_converging()
+            self._still_camera_key = None
+            return False
+        now = self._clock()
+        # Every reset path (environment, volume, resolution, denoiser, reset_convergence) sets this flag.
+        if camera.key != self._still_camera_key or self._denoiser_reset_history:
+            self._still_camera_key = camera.key
+            self._still_since = now
+            self._stop_converging()
+            return False
+        if not self._converging and now - self._still_since >= self.converge_after:
+            self._start_converging()
+        return self._converging
+
+    def _start_converging(self):
+        self._converging = True
+        self._set_render_resolution(self.width, self.height)
+        self._create_gi_buffers()
+        shape = (self._render_height, self._render_width)
+        self._converge_guides = tuple(wp.zeros(shape, dtype=wp.vec4, device="cuda") for _ in range(2))
+        self._converge_output = None
+        if self._temporal_denoiser is not None and self._converge_denoiser is None:
+            interactive = self._optix_denoiser
+            if interactive is None or (interactive.width, interactive.height) != (self.width, self.height):
+                try:
+                    self._converge_denoiser = OptixDenoiser(self.width, self.height, stream=self._render_stream)
+                except Exception as exc:
+                    logger.warning("Converging without denoising: OptiX initialization failed: %s", exc)
+        self.sample_index = 0
+        self.frame_index = 0
+        self._denoiser_reset_history = False
+
+    def _stop_converging(self):
+        if not self._converging:
+            return
+        self._converging = False
+        self._converge_guides = None
+        self._converge_output = None
+        self._set_render_resolution(*self._interactive_render_size())
+        self._create_gi_buffers()
+        self.sample_index = 0
+        self.frame_index = 0
+        # Reconstruction history stopped when convergence began.
+        self._denoiser_reset_history = True
+        self._sync_prev_camera_matrices_to_current()
+
+    def _render_converging(self, camera: _CameraMatrices):
+        """Accumulate full-resolution samples and denoise the running average with OptiX."""
+        samples = self.samples_per_frame
+        if self.converge_max_samples:
+            samples = min(samples, self.converge_max_samples - self.sample_index)
+        if samples > 0 or self._converge_output is None:
+            self._prev_mvp = camera.view_proj
+            self._update_instance_transform_buffers()
+            frame = self._launch_samples(max(1, samples), True, camera=camera)
+            self._snapshot_instance_transforms()
+            self.sample_index += max(1, samples)
+            denoiser = self._converge_denoiser
+            if denoiser is None and self._optix_denoiser is not None and self._optix_denoiser.width == self.width:
+                denoiser = self._optix_denoiser
+            if denoiser is not None:
+                reveal = _CONVERGE_REVEAL_SAMPLES
+                if self.converge_max_samples:
+                    reveal = min(reveal, self.converge_max_samples)
+                if self.sample_index < reveal:
+                    # A few denoised samples look worse than the interactive reconstruction they
+                    # replace, so the display keeps the last interactive frame until then.
+                    return
+                normal, albedo = self._converge_guides
+                inputs = DenoiserInputs(
+                    color=frame, normal=normal, albedo=albedo, motion=self._motion_buffer, depth=self._depth_buffer
+                )
+                # Each call denoises the whole average; history would only lag behind it.
+                frame = denoiser.apply(inputs, reset=True)
+            self._converge_output = frame
+        self._process_output(self._converge_output, resize_final_to_render=False)
 
     def get_output(self) -> np.ndarray:
         """Get the current output as a numpy array."""
