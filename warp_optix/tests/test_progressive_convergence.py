@@ -87,6 +87,10 @@ def test_still_camera_converges_at_full_resolution_and_motion_resumes_interactiv
         api.reset_convergence()
         api.render_frame()
         assert not api.converging
+        # Restarting convergence every frame, as animated scenes do, keeps the interactive history.
+        api.viewer._denoiser_reset_history = False
+        api.reset_convergence()
+        assert not api.viewer._denoiser_reset_history
     finally:
         api.close()
 
@@ -113,3 +117,27 @@ def test_converged_image_matches_plain_path_tracing():
     finally:
         api.close()
         reference.close()
+
+
+def test_runtime_changes_while_converging():
+    """Lowering the sample limit before the reveal keeps the held frame; a sky change restarts convergence."""
+    try:
+        api = _new_api(denoiser="optix", converge_after=0.0)
+    except RuntimeError as exc:
+        pytest.skip(f"OptiX denoiser unavailable: {exc}")
+    try:
+        _fake_clock(api)
+        api.render_frame()
+        api.render_frame()
+        assert api.converging and api.converged_samples < 32
+        api.viewer.converge_max_samples = 1
+        api.render_frame()
+        wp.synchronize()
+        assert np.all(np.isfinite(api.get_frame()))
+
+        assert api.converging
+        api.set_sun_direction(0.3, 1.0, 0.2)
+        api.render_frame()
+        assert not api.converging
+    finally:
+        api.close()

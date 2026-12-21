@@ -199,10 +199,6 @@ class PathTracer:
         """Accumulated samples after which converging stops rendering (0 for no limit)."""
         return self._viewer.converge_max_samples
 
-    @converge_max_samples.setter
-    def converge_max_samples(self, samples: int) -> None:
-        self._viewer.converge_max_samples = max(0, int(samples))
-
     @property
     def converging(self) -> bool:
         """Whether frames currently accumulate toward a converged image."""

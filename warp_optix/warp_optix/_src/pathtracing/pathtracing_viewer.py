@@ -206,6 +206,7 @@ class Renderer:
                 of several samples, which looks cleanest. ``"optix"`` averages all samples
                 and denoises the average with OptiX, which converges to the exact image.
                 ``"auto"`` uses DLSS when it is the interactive denoiser, otherwise OptiX.
+                With ``denoiser="none"`` convergence shows the raw average instead.
         """
         self.width = width
         self.height = height
@@ -225,6 +226,7 @@ class Renderer:
         self._converge_dlss = None
         self._converge_dlss_active = False
         self._converge_dlss_failed = False
+        self._converge_optix_failed = False
         self._converge_guides = None
         self._converge_output = None
         self._still_camera_key = None
@@ -427,6 +429,7 @@ class Renderer:
         self._converge_dlss = None
         self._converge_dlss_active = False
         self._converge_dlss_failed = False
+        self._converge_optix_failed = False
 
     def _destroy_denoisers(self):
         self._release_convergence()
@@ -1057,31 +1060,7 @@ class Renderer:
                 setattr(p, name, value)
                 last[name] = value
 
-        sd = self.sky_sun_direction
-        sd_len = (sd[0] ** 2 + sd[1] ** 2 + sd[2] ** 2) ** 0.5
-        if sd_len > 1.0e-8:
-            sd = (sd[0] / sd_len, sd[1] / sd_len, sd[2] / sd_len)
-        # The lookup table depends only on these; the sun disk, glow, and grayscale apply at shading.
-        sky_lut_state = (
-            tuple(self.sky_rgb_unit_conversion),
-            float(self.sky_multiplier),
-            float(self.sky_haze),
-            float(self.sky_redblueshift),
-            float(self.sky_saturation),
-            float(self.sky_horizon_height),
-            tuple(self.sky_ground_color),
-            float(self.sky_horizon_blur),
-            tuple(self.sky_night_color),
-            tuple(sd),
-            int(self.sky_y_is_up),
-        )
-        sky_state = (
-            *sky_lut_state,
-            float(self.sky_sun_disk_intensity),
-            float(self.sky_sun_disk_scale),
-            float(self.sky_sun_glow_intensity),
-            float(self.sky_grayscale),
-        )
+        sd, sky_lut_state, sky_state = self._sky_states()
         if sky_state != self._sky_params_state:
             sky = pwk.PhysicalSkyParams()
             sky.rgb_unit_conversion = wp.vec3(*self.sky_rgb_unit_conversion)
@@ -1234,7 +1213,6 @@ class Renderer:
                     stream=self._render_stream,
                 )
                 if self._converge_guides is not None:
-                    # Average the guides too, so they match the antialiased color.
                     for sample, accum in zip(
                         (self._normal_roughness_buffer, self._diffuse_buffer), self._converge_guides, strict=True
                     ):
@@ -1296,6 +1274,35 @@ class Renderer:
         with wp.ScopedStream(self._render_stream):
             self._render_frame()
 
+    def _sky_states(self) -> tuple[tuple, tuple, tuple]:
+        """Return the normalized sun direction, the sky lookup-table state, and the full sky state."""
+        sd = self.sky_sun_direction
+        sd_len = (sd[0] ** 2 + sd[1] ** 2 + sd[2] ** 2) ** 0.5
+        if sd_len > 1.0e-8:
+            sd = (sd[0] / sd_len, sd[1] / sd_len, sd[2] / sd_len)
+        # The lookup table depends only on these; the sun disk, glow, and grayscale apply at shading.
+        sky_lut_state = (
+            tuple(self.sky_rgb_unit_conversion),
+            float(self.sky_multiplier),
+            float(self.sky_haze),
+            float(self.sky_redblueshift),
+            float(self.sky_saturation),
+            float(self.sky_horizon_height),
+            tuple(self.sky_ground_color),
+            float(self.sky_horizon_blur),
+            tuple(self.sky_night_color),
+            tuple(sd),
+            int(self.sky_y_is_up),
+        )
+        sky_state = (
+            *sky_lut_state,
+            float(self.sky_sun_disk_intensity),
+            float(self.sky_sun_disk_scale),
+            float(self.sky_sun_glow_intensity),
+            float(self.sky_grayscale),
+        )
+        return sd, sky_lut_state, sky_state
+
     def _render_frame(self):
         if self._pipeline is None:
             logger.error("Pipeline not built. Call build() first.")
@@ -1313,6 +1320,10 @@ class Renderer:
         self._select_pipeline()
         self._update_device_camera()
 
+        sky_state = self._sky_states()[2]
+        if self._sky_params_state is not None and sky_state != self._sky_params_state:
+            # Like an environment change, a new sky invalidates history and convergence.
+            self._reset_lighting_history()
         camera = self._camera_matrices()
         if self._update_convergence(camera):
             self._render_converging(camera)
@@ -1367,8 +1378,12 @@ class Renderer:
         return self.sample_index if self._converging else 0
 
     def reset_convergence(self):
-        """Restart the still-camera timer and drop accumulated samples after a scene change."""
-        self._denoiser_reset_history = True
+        """Restart the still-camera timer and drop accumulated samples after a scene change.
+
+        Interactive temporal history is kept, so animated scenes can call this every frame.
+        """
+        # The next frame treats the camera as moved: it stops converging and restarts the timer.
+        self._still_camera_key = None
 
     def _interactive_render_size(self) -> tuple[int, int]:
         if self._dlss_denoiser is not None:
@@ -1404,16 +1419,10 @@ class Renderer:
         self._create_gi_buffers()
         self._converge_output = None
         self._converge_dlss_active = self._use_converge_dlss()
-        if not self._converge_dlss_active:
+        if not self._converge_dlss_active and self._converge_optix() is not None:
+            # Average the guides too, so they match the antialiased color OptiX denoises.
             shape = (self._render_height, self._render_width)
             self._converge_guides = tuple(wp.zeros(shape, dtype=wp.vec4, device="cuda") for _ in range(2))
-        if not self._converge_dlss_active and self._temporal_denoiser is not None and self._converge_denoiser is None:
-            interactive = self._optix_denoiser
-            if interactive is None or (interactive.width, interactive.height) != (self.width, self.height):
-                try:
-                    self._converge_denoiser = OptixDenoiser(self.width, self.height, stream=self._render_stream)
-                except Exception as exc:
-                    logger.warning("Converging without denoising: OptiX initialization failed: %s", exc)
         self.sample_index = 0
         self.frame_index = 0
         self._denoiser_reset_history = False
@@ -1440,6 +1449,21 @@ class Renderer:
                     self._converge_dlss_failed = True
                     return False
         return True
+
+    def _converge_optix(self) -> OptixDenoiser | None:
+        """Return the full-resolution OptiX denoiser for the running average, creating it on first use."""
+        if self._temporal_denoiser is None or self._converge_optix_failed:
+            return None
+        interactive = self._optix_denoiser
+        if interactive is not None and (interactive.width, interactive.height) == (self.width, self.height):
+            return interactive
+        if self._converge_denoiser is None:
+            try:
+                self._converge_denoiser = OptixDenoiser(self.width, self.height, stream=self._render_stream)
+            except Exception as exc:
+                logger.warning("Converging without denoising: OptiX initialization failed: %s", exc)
+                self._converge_optix_failed = True
+        return self._converge_denoiser
 
     def _init_dlss_requirements(self):
         requirements = dlss_rr_requirements(self._render_stream.device)
@@ -1503,7 +1527,8 @@ class Renderer:
                 # Fresh DLSS history looks worse than the interactive frame it replaces.
                 return
             self._converge_output = output
-        self._process_output(self._converge_output, resize_final_to_render=False)
+        if self._converge_output is not None:
+            self._process_output(self._converge_output, resize_final_to_render=False)
 
     def _render_converging_average(self, camera: _CameraMatrices):
         """Accumulate full-resolution samples and denoise the running average with OptiX."""
@@ -1511,9 +1536,7 @@ class Renderer:
         if samples > 0:
             frame = self._launch_converge_samples(samples, True, camera)
             self.sample_index += samples
-            denoiser = self._converge_denoiser
-            if denoiser is None and self._optix_denoiser is not None and self._optix_denoiser.width == self.width:
-                denoiser = self._optix_denoiser
+            denoiser = self._converge_optix()
             if denoiser is not None:
                 if self.sample_index < self._converge_reveal_samples():
                     # A few denoised samples look worse than the interactive reconstruction they
@@ -1526,7 +1549,9 @@ class Renderer:
                 # Each call denoises the whole average; history would only lag behind it.
                 frame = denoiser.apply(inputs, reset=True)
             self._converge_output = frame
-        self._process_output(self._converge_output, resize_final_to_render=False)
+        if self._converge_output is not None:
+            # Lowering converge_max_samples before the reveal leaves nothing new to show.
+            self._process_output(self._converge_output, resize_final_to_render=False)
 
     def get_output(self) -> np.ndarray:
         """Get the current output as a numpy array."""

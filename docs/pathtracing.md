@@ -124,13 +124,15 @@ image:
 - `"auto"` (default): DLSS when it is the interactive denoiser, otherwise OptiX.
 
 The display keeps the last interactive frame for the first 32 samples, until
-the reconstruction looks better. Rendering stops after
+the reconstruction looks better. With `denoiser="none"` the raw average is shown
+from the first sample, and `converge_denoiser` has no effect. Rendering stops after
 `converge_max_samples` (default 4096, 0 for no limit). Moving the camera
 returns to interactive rendering immediately.
 
 Only camera changes are detected, so the scene must stay static while
 converging. Call `api.reset_convergence()` after editing geometry, materials, or
-lights. Environment, volume, resolution, and denoiser changes, as well as
+lights. It keeps the interactive denoiser history, so an animated scene can call
+it every frame. Environment, sky, volume, resolution, and denoiser changes, as well as
 `reset_temporal_history()`, already restart convergence. The interactive
 viewer restarts it whenever simulation updates are logged, so simulations
 converge only while paused. The viewer's *Converge When Still* checkbox toggles
