@@ -1913,7 +1913,8 @@ def _build_tangent_frame(n: wp.vec3) -> wp.mat33:
 def _offset_ray(p: wp.vec3, n: wp.vec3) -> wp.vec3:
     """Matches C++ offsetRay (pbr_common.h line 70)."""
     epsilon = 1.0 / 65536.0
-    magnitude = wp.length(p)
+    # Near the origin the relative offset vanishes, but hit positions still carry absolute error.
+    magnitude = wp.max(wp.length(p), 1.0)
     offset = epsilon * magnitude
     return p + n * offset
 
@@ -1933,7 +1934,7 @@ def _continuation_ray(p: wp.vec3, n: wp.vec3, direction: wp.vec3, through_surfac
         scale = wp.abs(p[0] * n[0]) + wp.abs(p[1] * n[1]) + wp.abs(p[2] * n[2])
         error = wp.max(1.0e-4, (4.0 / 8388608.0) * scale)
         return p, error / wp.max(0.001, wp.abs(wp.dot(n, direction)))
-    return _offset_ray_for_direction(p, n, direction), 0.001
+    return _offset_ray_for_direction(p, n, direction), 0.0
 
 
 # --- computeLobeWeights + findLobe (pbr_common.h lines 528-593) ---
@@ -2666,7 +2667,7 @@ def _shadow_transmittance(
         direction,
         distance,
         shadow,
-        0.001,
+        0.0,
         0.0,
         wp.uint32(255),
         wp.uint32(RayFlags.TERMINATE_ON_FIRST_HIT | RayFlags.DISABLE_CLOSESTHIT) | flags,
@@ -3379,7 +3380,7 @@ def _trace_paths(params: PathtraceLaunchParams, use_gi: bool, direct_samples: in
             direction,
             1.0e32,
             payload,
-            0.001,
+            0.0,
             0.0,
             wp.uint32(255),
             ray_flags,
