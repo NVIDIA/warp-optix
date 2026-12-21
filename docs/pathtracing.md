@@ -99,6 +99,37 @@ for a warm sphere light, or use `--mode dlaa` or `--mode none` to compare
 native resolution reconstruction or raw sampling. Both samplers use ten
 bounces in this example. Set `--max-bounces` to compare other depths.
 
+## Daylight through windows
+
+Use `api.scene.materials.add_glass(ior=1.5)` for a single sheet. A smooth
+thin sheet transmits straight rays and filters direct light by its tint and
+Fresnel transmission. Use a closed mesh with outward-facing triangles for
+solid glass. For example, assign this material to a box with the actual pane
+dimensions in scene units.
+
+```python
+glass = api.scene.materials.add_gltf_material(
+    metallic=0.0,
+    roughness=0.0,
+    transmission=1.0,
+    ior=1.5,
+    thickness=0.01,
+    attenuation_color=(0.85, 0.96, 0.90),
+    attenuation_distance=1.0,
+)
+```
+
+Positive thickness selects solid refraction. The distance traveled in the
+mesh determines absorption. Model each pane as a separate closed solid with
+air between panes. Overlapping media and focused caustics are limitations.
+Solid glass relies on refracted paths to reach lights, so direct sun through
+solid windows can be noisy. Try `python examples/example_restir_gi.py --glass`
+to compare both samplers with a glazed skylight.
+
+Keep `direct_light_samples=1` for real time. Higher values sample the sky and
+analytic light set more often at each surface hit. They cost extra shadow rays
+and can help when several small lamps dominate the noise.
+
 ## DLSS Ray Reconstruction
 
 DLSS Ray Reconstruction (RR) denoises and, in its upscaling quality modes,

@@ -13,7 +13,7 @@ from PIL import Image
 from warp_optix.pathtracing import PathTracer
 
 
-def room(api, lamp):
+def room(api, lamp, glass=False):
     plaster = api.create_diffuse_material((0.78, 0.76, 0.72))
     clay = api.create_diffuse_material((0.7, 0.16, 0.08))
     metal = api.create_metallic_material((0.88, 0.85, 0.77), roughness=0.15)
@@ -29,6 +29,11 @@ def room(api, lamp):
     api.add_box((-1.6, 0, -1.5), (-0.4, 1.6, -0.3), clay)
     api.add_box((0.5, 0, -1.6), (2, 0.7, -0.1), plaster)
     api.add_sphere((1.25, 1.25, -0.85), 0.55, 48, metal)
+    if glass:
+        pane = api.scene.materials.add_gltf_material(
+            metallic=0.0, roughness=0.0, transmission=1.0, ior=1.5, thickness=0.04
+        )
+        api.add_box((-6, 4, -3), (-4.8, 4.04, 5), pane)
     if lamp:
         api.scene.add_light_sphere((1.9, 3.4, -1), 0.2, (1, 0.68, 0.35), 25)
     api.set_camera_look_at((0, 1.6, 4.5), (0, 1.5, -1))
@@ -39,6 +44,7 @@ def room(api, lamp):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lamp", action="store_true")
+    parser.add_argument("--glass", action="store_true", help="Glaze the skylight with solid clear glass")
     parser.add_argument("--mode", choices=["none", "dlaa", "balanced"], default="balanced")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--max-bounces", type=int, default=10, help="Path depth budget for both samplers")
@@ -59,7 +65,7 @@ def main():
         )
         api.initialize()
         try:
-            room(api, args.lamp)
+            room(api, args.lamp, args.glass)
             for _ in range(32):
                 api.render_frame()
             if args.mode != "none" and api.active_denoiser != "dlss":

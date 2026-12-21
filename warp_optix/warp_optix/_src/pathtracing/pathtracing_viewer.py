@@ -1046,6 +1046,7 @@ class Renderer:
                 scene.instance_count,
                 pwk.TransformMatrix3x4,
             ),
+            "absorption": scene._absorption,
             "compact_materials": self._array_view(
                 "compact_materials", scene._compact_materials, scene.materials.count, pwk.CompactMaterial
             ),

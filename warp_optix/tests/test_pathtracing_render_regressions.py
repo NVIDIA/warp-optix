@@ -259,3 +259,97 @@ def test_long_diffuse_paths_preserve_energy_with_roulette():
         assert energy(3) == pytest.approx(reference, rel=0.03)
     finally:
         api.close()
+
+
+def test_window_transmission_and_absorption():
+    """Observe a diffuse wall lit from behind the camera through a window."""
+
+    def render(pane):
+        api = PathTracer(96, 64, denoiser="none", enable_set=False, max_bounces=8, samples_per_frame=16)
+        try:
+            api.initialize()
+            wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+            api.add_box((-20, -20, -1), (20, 20, 0), wall)
+            if pane == "thin":
+                glass = api.scene.materials.add_glass(tint=(0.25, 0.5, 1.0))
+                vertices = np.array([(-100, -100, 4), (-100, 100, 4), (100, 100, 4), (100, -100, 4)], dtype=np.float32)
+                api.create_instance(
+                    api.create_mesh(vertices, np.array([(0, 1, 2), (0, 2, 3)], dtype=np.uint32), material_id=glass)
+                )
+            elif pane == "solid":
+                glass = api.scene.materials.add_gltf_material(
+                    metallic=0.0,
+                    roughness=0.0,
+                    transmission=1.0,
+                    ior=1.5,
+                    thickness=1.0,
+                    attenuation_color=(0.25, 0.5, 1.0),
+                    attenuation_distance=1.0,
+                )
+                api.add_box((-100, -100, 4), (100, 100, 5), glass)
+            api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+            api.build_scene()
+            api.set_environment_color((1, 1, 1))
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            return api._viewer._accum_buffer.numpy()[..., :3].mean(axis=(0, 1))
+        finally:
+            api.close()
+
+    sky = render("open")
+    thin = render("thin") / sky
+    solid = render("solid") / sky
+    # The blue channel is clear. Neither window should add illumination.
+    for transmission in (thin, solid):
+        assert 0.88 < transmission[2] < 1.02
+        assert 0.15 < transmission[0] < 0.32
+        assert 0.37 < transmission[1] < 0.57
+    # Oblique rays travel farther than the normal-incidence attenuation distance.
+    assert solid[0] < thin[0]
+
+
+def test_direct_light_samples_preserve_energy_and_reduce_noise():
+    api = _new_gpu_api(width=128, height=96)
+    try:
+        wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+        api.add_box((-5, -5, -1), (5, 5, 0), wall)
+        api.scene.add_light_sphere((0, 1, 2), 0.3, (1, 1, 1), 8)
+        api.scene.add_light_sphere((2, 0, 1), 0.1, (1, 1, 1), 1)
+        api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+        api.build_scene()
+        api.set_environment_color((0, 0, 0))
+
+        def sample(count):
+            api.set_ray_budget(direct_light_samples=count)
+            frames = []
+            for _ in range(8):
+                api.render_frame()
+                wp.synchronize_stream(api.render_stream)
+                frames.append(api._viewer._color_buffer.numpy()[..., 0].copy())
+            return np.stack(frames)
+
+        one = sample(1)
+        four = sample(4)
+        assert four.mean() == pytest.approx(one.mean(), rel=0.03)
+        assert four.var(axis=0).mean() < 0.4 * one.var(axis=0).mean()
+    finally:
+        api.close()
+
+
+def test_emissive_mirror_counts_emission_once():
+    api = _new_gpu_api()
+    try:
+        emission = (1.0, 0.5, 0.25)
+        mirror = api.create_pbr_material((1.0, 1.0, 1.0), roughness=0.0, metallic=1.0, emissive=emission)
+        api.add_box((-10, -10, -1), (10, 10, 0), mirror)
+        absorber = api.create_pbr_material((0.0, 0.0, 0.0), roughness=1.0, metallic=0.0, specular=0.0)
+        api.add_box((-10, -10, 4), (10, 10, 5), absorber)
+        api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+        api.build_scene()
+        api.set_environment_color((0, 0, 0))
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        rgb = api._viewer._color_buffer.numpy()[..., :3]
+        np.testing.assert_allclose(rgb.mean(axis=(0, 1)), emission, rtol=0.01)
+    finally:
+        api.close()

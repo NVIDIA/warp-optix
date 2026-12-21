@@ -651,6 +651,7 @@ class Scene:
         # GPU buffers
         self._render_primitives = None
         self._instance_material_ids = None
+        self._absorption = None
         self._compact_materials = None
         self._compact_material_floats = None
         self._instance_render_prim_ids = None
@@ -1516,6 +1517,7 @@ class Scene:
         self._tlas_updates_since_build = 0
         self.materials.clear()
         self._instance_material_ids = None
+        self._absorption = None
         self._compact_materials = None
         self._compact_material_floats = None
         self._instance_render_prim_ids = None
@@ -1968,6 +1970,9 @@ class Scene:
             ],
             align=True,
         )
+        # Beer-Lambert absorption per world unit. Keep the shared compact
+        # material layout unchanged and allocate only for absorbing volumes.
+        absorption = np.zeros((self.materials.count, 3), dtype=np.float32)
         compact = np.zeros(self.materials.count, dtype=compact_dt)
         for i, mat in enumerate(self.materials._materials):
             compact[i]["baseColor"] = mat["pbrBaseColorFactor"][:3]
@@ -2009,6 +2014,10 @@ class Scene:
             compact[i]["sheenColor"] = mat["sheenColorFactor"]
             compact[i]["diffuseTransmissionFactor"] = mat["diffuseTransmissionFactor"]
             compact[i]["diffuseTransmissionColor"] = mat["diffuseTransmissionColor"]
+            if mat["thicknessFactor"] > 0:
+                absorption[i] = -np.log(np.clip(mat["attenuationColor"], 1.0e-30, 1.0)) / max(
+                    mat["attenuationDistance"], 1.0e-6
+                )
             compact[i]["isThinWalled"] = 1 if mat["thicknessFactor"] == 0.0 else 0
             compact[i]["clearcoatNormalTexIndex"] = mat["clearcoatNormalTexture"]["index"]
             compact[i]["clearcoatNormalTexCoord"] = mat["clearcoatNormalTexture"]["texCoord"]
@@ -2074,6 +2083,7 @@ class Scene:
                 mat["clearcoatNormalTexture"]["uvTransform12"],
             )
         compact_bytes = compact.view(np.uint8).reshape(-1)
+        self._absorption = wp.array(absorption, dtype=wp.vec3, device=self.device) if absorption.any() else None
         self._compact_materials = wp.array(compact_bytes, dtype=wp.uint8, device=self.device)
         self._compact_material_floats = None
 

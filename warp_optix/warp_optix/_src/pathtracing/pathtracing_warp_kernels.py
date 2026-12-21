@@ -75,7 +75,7 @@ class PrimaryMissPayload:
 @wp.struct
 class ShadowPayload:
     visible: wp.uint32
-    seed: wp.uint32
+    throughput: wp.vec3
 
 
 @wp.struct
@@ -281,6 +281,7 @@ class PathtraceLaunchParams:
     instance_count: wp.uint32
     instance_transforms: wp.array(dtype=TransformMatrix3x4)
     prev_instance_transforms: wp.array(dtype=TransformMatrix3x4)
+    absorption: wp.array(dtype=wp.vec3)
     compact_materials: wp.array(dtype=CompactMaterial)
     packed_indices: wp.array(dtype=wp.uint32)
     packed_positions: wp.array(dtype=wp.float32)
@@ -2091,6 +2092,8 @@ def _bsdf_evaluate(
 
         result.bsdf_glossy = tint * bsdf_scalar
     elif lobe == LOBE_SPECULAR_TRANSMISSION:
+        if is_thin_walled != 0 and roughness <= MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS:
+            return result  # Delta transmission is sampled only by the BSDF.
         tint = transmission_color
         N = normal
         nk1 = wp.abs(wp.dot(to_eye, N))
@@ -2135,7 +2138,7 @@ def _bsdf_evaluate(
 
         result.pdf = D
         if is_thin_walled == 0 and backside:
-            tmp = k1h * ior1 - k2h * ior2
+            tmp = k1h * (ior1 / ior2) - k2h
             result.pdf = result.pdf * k1h * k2h / wp.max(nk1 * nh * tmp * tmp, 1.0e-12)
         else:
             result.pdf = result.pdf * 0.25 / wp.max(nk1 * nh, 1.0e-12)
@@ -2393,9 +2396,10 @@ def _bsdf_sample(
         inv_alpha = 1.0 / alpha
         result.pdf = _hvd_ggx_eval(inv_alpha, h0[0], h0[1], h0[2]) * G1
         if is_thin_walled == 0 and result.event_type == BSDF_EVENT_GLOSSY_TRANSMISSION:
-            tmp = kh * ior1 - k2h * ior2
-            if tmp > 0.0:
-                result.pdf = result.pdf * kh * k2h / wp.max(nk1 * h0[2] * tmp * tmp, 1.0e-12)
+            # The refraction Jacobian uses the squared difference, including
+            # negative values when entering a denser medium.
+            tmp = kh * (ior1 / ior2) - k2h
+            result.pdf = result.pdf * kh * k2h / wp.max(nk1 * h0[2] * tmp * tmp, 1.0e-12)
         else:
             result.pdf = result.pdf * 0.25 / wp.max(nk1 * h0[2], 1.0e-12)
         result.direction = L
@@ -2502,10 +2506,21 @@ def _set_incident_medium_for_hit(hit: ShadedHitData, front_face: wp.uint32) -> S
 
 
 @wp.func
-def _visible(params: PathtraceLaunchParams, origin: wp.vec3, direction: wp.vec3, distance: float, flags: wp.uint32):
+def _straight_through(material: ShadedHitData, event: wp.int32):
+    return (
+        material.is_thin_walled != 0
+        and material.roughness <= MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS
+        and event == BSDF_EVENT_GLOSSY_TRANSMISSION
+    )
+
+
+@wp.func
+def _shadow_transmittance(
+    params: PathtraceLaunchParams, origin: wp.vec3, direction: wp.vec3, distance: float, flags: wp.uint32
+):
     shadow = ShadowPayload()
     shadow.visible = wp.uint32(0)
-    shadow.seed = wp.uint32(0)
+    shadow.throughput = wp.vec3(1.0)
     wp.optix_trace(
         params.tlas,
         origin,
@@ -2520,7 +2535,7 @@ def _visible(params: PathtraceLaunchParams, origin: wp.vec3, direction: wp.vec3,
         RAY_STRIDE,
         SECONDARY_RAY,
     )
-    return shadow.visible == wp.uint32(1)
+    return shadow.throughput if shadow.visible == wp.uint32(1) else wp.vec3(0.0)
 
 
 @wp.func
@@ -2579,11 +2594,104 @@ def _sample_sphere_light_contribution(
         return contribution
 
     origin = _offset_ray_for_direction(position, material.Ng, sample.direction)
-    if _visible(params, origin, sample.direction, wp.max(sample.distance - 0.001, 0.001), wp.uint32(0)):
+    visibility = _shadow_transmittance(
+        params, origin, sample.direction, wp.max(sample.distance - 0.001, 0.001), wp.uint32(0)
+    )
+    if wp.dot(visibility, visibility) > 0.0:
         bsdf = evaluated.bsdf_diffuse + evaluated.bsdf_glossy
-        mis_weight = _power_heuristic(sample.pdf, evaluated.pdf)
-        contribution = _mul_vec3(bsdf, sample.radiance) * (mis_weight / sample.pdf)
+        mis_weight = _power_heuristic(sample.pdf * float(params.direct_light_samples), evaluated.pdf)
+        contribution = _mul_vec3(bsdf, _mul_vec3(visibility, sample.radiance)) * (mis_weight / sample.pdf)
     return contribution
+
+
+@wp.func
+def _direct_lighting(
+    params: PathtraceLaunchParams,
+    hit_pos: wp.vec3,
+    pbr_mat: ShadedHitData,
+    to_eye: wp.vec3,
+    base_color: wp.vec3,
+    specular_color: wp.vec3,
+    rng: wp.uint32,
+):
+    # Each light technique competes with one BSDF ray. Include its sample
+    # count in both sides of MIS and average the direct estimates once.
+    count = int(params.direct_light_samples)
+    ray_flags = _backface_culling_ray_flag(params)
+    total = wp.vec3(0.0)
+    for _ in range(count):
+        rng = _pcg_advance(rng)
+        xi0_l = _pcg_rand01(rng)
+        rng = _pcg_advance(rng)
+        xi1_l = _pcg_rand01(rng)
+        rng = _pcg_advance(rng)
+        xi2_l = _pcg_rand01(rng)
+        ls = _sample_environment_light(params, xi0_l, xi1_l, xi2_l)
+        if ls.pdf > 1.0e-6 and (wp.dot(ls.direction, pbr_mat.normal) > 0.0 or pbr_mat.transmission > 0.0):
+            rng = _pcg_advance(rng)
+            eval_xi_z = _pcg_rand01(rng)
+            bsdf_eval = _bsdf_evaluate(
+                to_eye,
+                ls.direction,
+                pbr_mat.normal,
+                pbr_mat.Ng,
+                pbr_mat.Nc,
+                pbr_mat.T,
+                pbr_mat.B,
+                base_color,
+                pbr_mat.transmission_color,
+                specular_color,
+                pbr_mat.roughness,
+                pbr_mat.metallic,
+                pbr_mat.specular_scalar,
+                pbr_mat.sheen_roughness,
+                pbr_mat.sheen_color,
+                pbr_mat.ior1,
+                pbr_mat.ior2,
+                pbr_mat.transmission,
+                pbr_mat.diffuse_transmission_factor,
+                pbr_mat.diffuse_transmission_color,
+                pbr_mat.clearcoat,
+                pbr_mat.clearcoat_roughness,
+                pbr_mat.occlusion,
+                pbr_mat.is_thin_walled,
+                eval_xi_z,
+            )
+            if bsdf_eval.pdf > 1.0e-6:
+                visibility = _shadow_transmittance(
+                    params,
+                    _offset_ray_for_direction(hit_pos, pbr_mat.Ng, ls.direction),
+                    ls.direction,
+                    MISS_DISTANCE,
+                    ray_flags,
+                )
+                if wp.dot(visibility, visibility) > 0.0:
+                    mis_weight = _power_heuristic(ls.pdf * float(count), bsdf_eval.pdf)
+                    bsdf_sum = bsdf_eval.bsdf_diffuse + bsdf_eval.bsdf_glossy
+                    total = total + _mul_vec3(bsdf_sum, _mul_vec3(visibility, ls.radiance)) * (mis_weight / ls.pdf)
+
+        rng = _pcg_advance(rng)
+        sphere_xi0 = _pcg_rand01(rng)
+        rng = _pcg_advance(rng)
+        sphere_xi1 = _pcg_rand01(rng)
+        rng = _pcg_advance(rng)
+        sphere_xi2 = _pcg_rand01(rng)
+        rng = _pcg_advance(rng)
+        sphere_lobe_xi = _pcg_rand01(rng)
+        total = total + _sample_sphere_light_contribution(
+            params,
+            hit_pos,
+            pbr_mat,
+            to_eye,
+            base_color,
+            specular_color,
+            sphere_xi0,
+            sphere_xi1,
+            sphere_xi2,
+            sphere_lobe_xi,
+        )
+
+    return total / float(count), rng
 
 
 @wp.func
@@ -2894,10 +3002,12 @@ def _resample_gi(
         n = wp.vec3(r.end_normal)
         if wp.dot(n, n) == 0.0:
             segment = r.endpoint * MISS_DISTANCE
-        if wp.dot(segment, ng) <= 0.0 or not _visible(
+        if wp.dot(segment, ng) <= 0.0:
+            return wp.vec3(0.0)
+        visibility = _shadow_transmittance(
             params, origin, wp.normalize(segment), wp.length(segment) - 0.001, _backface_culling_ray_flag(params)
-        ):
-            r.value = wp.vec3(0.0)
+        )
+        r.value = _mul_vec3(r.value, visibility)
     return r.value
 
 
@@ -3170,7 +3280,7 @@ def primary_raygen(params: PathtraceLaunchParams):
     base_color = _mul_vec3(pbr_mat.diffuse, psr_throughput)
     guide_base_color = _mul_vec3(guide_pbr.diffuse, psr_throughput)
     specular_color = _mul_vec3(pbr_mat.specular, psr_throughput)
-    emissive_tinted = _mul_vec3(pbr_mat.color, psr_throughput) + psr_direct_radiance
+    direct_lum = _mul_vec3(pbr_mat.color, psr_throughput) + psr_direct_radiance
 
     # Motion Vector Buffer (matches C++ reference behavior).
     if is_psr:
@@ -3206,76 +3316,11 @@ def primary_raygen(params: PathtraceLaunchParams):
     # the environment/DomeLight. AO modulates it and metals have no diffuse
     # lobe in the glTF metallic-roughness model.
     hdr_radiance = _mul_vec3(base_color, params.ambient_light) * ((1.0 - pbr_mat.metallic) * pbr_mat.occlusion)
-    rng = _pcg_advance(rng)
-    xi0_l = _pcg_rand01(rng)
-    rng = _pcg_advance(rng)
-    xi1_l = _pcg_rand01(rng)
-    rng = _pcg_advance(rng)
-    xi2_l = _pcg_rand01(rng)
-    ls = _sample_environment_light(params, xi0_l, xi1_l, xi2_l)
-    if ls.pdf > 1.0e-6 and (wp.dot(ls.direction, pbr_mat.normal) > 0.0 or pbr_mat.transmission > 0.0):
-        rng = _pcg_advance(rng)
-        eval_xi_z = _pcg_rand01(rng)
-        bsdf_eval = _bsdf_evaluate(
-            to_eye,
-            ls.direction,
-            pbr_mat.normal,
-            pbr_mat.Ng,
-            pbr_mat.Nc,
-            pbr_mat.T,
-            pbr_mat.B,
-            base_color,
-            pbr_mat.transmission_color,
-            specular_color,
-            pbr_mat.roughness,
-            pbr_mat.metallic,
-            pbr_mat.specular_scalar,
-            pbr_mat.sheen_roughness,
-            pbr_mat.sheen_color,
-            pbr_mat.ior1,
-            pbr_mat.ior2,
-            pbr_mat.transmission,
-            pbr_mat.diffuse_transmission_factor,
-            pbr_mat.diffuse_transmission_color,
-            pbr_mat.clearcoat,
-            pbr_mat.clearcoat_roughness,
-            pbr_mat.occlusion,
-            pbr_mat.is_thin_walled,
-            eval_xi_z,
-        )
-        if bsdf_eval.pdf > 1.0e-6:
-            if _visible(params, _offset_ray(hit_pos, pbr_mat.Ng), ls.direction, MISS_DISTANCE, ray_flags):
-                mis_weight = _power_heuristic(ls.pdf, bsdf_eval.pdf)
-                bsdf_sum = bsdf_eval.bsdf_diffuse + bsdf_eval.bsdf_glossy
-                hdr_radiance = hdr_radiance + _mul_vec3(bsdf_sum, ls.radiance) * (mis_weight / ls.pdf)
-
-    rng = _pcg_advance(rng)
-    sphere_xi0 = _pcg_rand01(rng)
-    rng = _pcg_advance(rng)
-    sphere_xi1 = _pcg_rand01(rng)
-    rng = _pcg_advance(rng)
-    sphere_xi2 = _pcg_rand01(rng)
-    rng = _pcg_advance(rng)
-    sphere_lobe_xi = _pcg_rand01(rng)
-    hdr_radiance = hdr_radiance + _sample_sphere_light_contribution(
-        params,
-        hit_pos,
-        pbr_mat,
-        to_eye,
-        base_color,
-        specular_color,
-        sphere_xi0,
-        sphere_xi1,
-        sphere_xi2,
-        sphere_lobe_xi,
-    )
+    lighting, rng = _direct_lighting(params, hit_pos, pbr_mat, to_eye, base_color, specular_color, rng)
+    hdr_radiance = hdr_radiance + lighting
 
     if hdr_radiance[0] != hdr_radiance[0] or hdr_radiance[1] != hdr_radiance[1] or hdr_radiance[2] != hdr_radiance[2]:
         hdr_radiance = wp.vec3(0.0, 0.0, 0.0)
-
-    # directLum = psrDirectRadiance + pbrMat.emissive (matches C++ line 508, where
-    # pbrMat.emissive was already set to emissive*psrThroughput + psrDirectRadiance on line 391).
-    direct_lum = psr_direct_radiance + emissive_tinted
 
     # Step 3 - Indirect contribution (path tracing from primary surface).
     radiance = hdr_radiance
@@ -3340,6 +3385,12 @@ def primary_raygen(params: PathtraceLaunchParams):
         # Cosine sampling cancels cosine/pi. Apply the receiver albedo after resampling.
         sec_throughput = wp.vec3(1.0)
         radiance = wp.vec3(0.0)
+    # Camera rays transmitted straight through a smooth sheet have no
+    # competing light sample until the next scattering event.
+    light_samples = float(params.direct_light_samples)
+    if _straight_through(pbr_mat, sec_event_type):
+        light_samples = 0.0
+    inside = wp.bool(False)
     while depth <= max_depth:
         if bsdf_absorbed:
             break
@@ -3354,7 +3405,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             0.001,
             0.0,
             wp.uint32(255),
-            wp.uint32(0) if (sec_event_type & BSDF_EVENT_TRANSMISSION) != 0 else ray_flags,
+            wp.uint32(0) if inside or (sec_event_type & BSDF_EVENT_TRANSMISSION) != 0 else ray_flags,
             PRIMARY_RAY,
             RAY_STRIDE,
             PRIMARY_RAY,
@@ -3363,7 +3414,7 @@ def primary_raygen(params: PathtraceLaunchParams):
         t_sec = _payload_get_hitT(sec_payload)
         sphere_hit = _intersect_sphere_lights(params, sec_origin, sec_direction, t_sec)
         if sphere_hit.pdf > 0.0:
-            sphere_mis = _power_heuristic(bsdf_pdf, sphere_hit.pdf)
+            sphere_mis = _power_heuristic(bsdf_pdf, sphere_hit.pdf * light_samples)
             radiance = radiance + _mul_vec3(sec_throughput, sphere_hit.radiance) * sphere_mis
             break
 
@@ -3375,9 +3426,9 @@ def primary_raygen(params: PathtraceLaunchParams):
         if miss:
             if depth == 1:
                 endpoint = sec_direction
-            env_color = _sample_environment(params, sec_direction)
+            env_color = _payload_get_normal(sec_payload)  # Miss stores sky radiance in registers 1..3.
             env_pdf = _environment_pdf_for_direction(params, sec_direction)
-            mis_weight = _power_heuristic(bsdf_pdf, wp.max(env_pdf, 0.0001))
+            mis_weight = _power_heuristic(bsdf_pdf, wp.max(env_pdf, 0.0001) * light_samples)
             if mis_weight != mis_weight:
                 mis_weight = 0.0
             radiance = radiance + _mul_vec3(sec_throughput, env_color) * mis_weight
@@ -3406,8 +3457,15 @@ def primary_raygen(params: PathtraceLaunchParams):
         )
         sec_pbr = _set_incident_medium_for_hit(sec_pbr, _payload_get_front_face(sec_payload))
 
-        # C++ secondary_rchit.h lines 278-283: path regularization
-        if use_path_reg:
+        # A ray reaching the back of a closed dielectric has traveled inside
+        # it. Apply absorption before shading, including internal reflections.
+        inside = sec_pbr.is_thin_walled == 0 and _payload_get_front_face(sec_payload) == wp.uint32(0)
+        if inside and params.absorption.shape[0] > 0:
+            tau = params.absorption[sec_mat_id] * t_sec
+            sec_throughput = _mul_vec3(sec_throughput, wp.vec3(wp.exp(-tau[0]), wp.exp(-tau[1]), wp.exp(-tau[2])))
+
+        # Do not turn a smooth window into frosted glass after a rough bounce.
+        if use_path_reg and sec_pbr.transmission <= 0.0:
             max_roughness = wp.max(sec_pbr.roughness, max_roughness)
             sec_pbr.roughness = max_roughness
 
@@ -3424,72 +3482,10 @@ def primary_raygen(params: PathtraceLaunchParams):
         sec_ambient = _mul_vec3(sec_base_color, params.ambient_light) * ((1.0 - sec_pbr.metallic) * sec_pbr.occlusion)
         radiance = radiance + _mul_vec3(sec_throughput, sec_ambient)
 
-        # Direct lighting at secondary hit (GGX BSDF).
-        rng = _pcg_advance(rng)
-        xi0_s = _pcg_rand01(rng)
-        rng = _pcg_advance(rng)
-        xi1_s = _pcg_rand01(rng)
-        rng = _pcg_advance(rng)
-        xi2_s = _pcg_rand01(rng)
-        sec_ls = _sample_environment_light(params, xi0_s, xi1_s, xi2_s)
-        if sec_ls.pdf > 1.0e-6 and (wp.dot(sec_ls.direction, sec_pbr.normal) > 0.0 or sec_pbr.transmission > 0.0):
-            rng = _pcg_advance(rng)
-            sec_eval_xi_z = _pcg_rand01(rng)
-            sec_bsdf_eval = _bsdf_evaluate(
-                sec_to_eye,
-                sec_ls.direction,
-                sec_pbr.normal,
-                sec_pbr.Ng,
-                sec_pbr.Nc,
-                sec_pbr.T,
-                sec_pbr.B,
-                sec_base_color,
-                sec_pbr.transmission_color,
-                sec_specular_color,
-                sec_pbr.roughness,
-                sec_pbr.metallic,
-                sec_pbr.specular_scalar,
-                sec_pbr.sheen_roughness,
-                sec_pbr.sheen_color,
-                sec_pbr.ior1,
-                sec_pbr.ior2,
-                sec_pbr.transmission,
-                sec_pbr.diffuse_transmission_factor,
-                sec_pbr.diffuse_transmission_color,
-                sec_pbr.clearcoat,
-                sec_pbr.clearcoat_roughness,
-                sec_pbr.occlusion,
-                sec_pbr.is_thin_walled,
-                sec_eval_xi_z,
-            )
-            if sec_bsdf_eval.pdf > 1.0e-6:
-                if _visible(params, _offset_ray(sec_hit_pos, sec_pbr.Ng), sec_ls.direction, MISS_DISTANCE, ray_flags):
-                    sec_mis = _power_heuristic(sec_ls.pdf, sec_bsdf_eval.pdf)
-                    sec_bsdf_sum = sec_bsdf_eval.bsdf_diffuse + sec_bsdf_eval.bsdf_glossy
-                    sec_light_contrib = _mul_vec3(sec_bsdf_sum, sec_ls.radiance) * (sec_mis / sec_ls.pdf)
-                    radiance = radiance + _mul_vec3(sec_throughput, sec_light_contrib)
-
-        rng = _pcg_advance(rng)
-        sec_sphere_xi0 = _pcg_rand01(rng)
-        rng = _pcg_advance(rng)
-        sec_sphere_xi1 = _pcg_rand01(rng)
-        rng = _pcg_advance(rng)
-        sec_sphere_xi2 = _pcg_rand01(rng)
-        rng = _pcg_advance(rng)
-        sec_sphere_lobe_xi = _pcg_rand01(rng)
-        sec_sphere_contrib = _sample_sphere_light_contribution(
-            params,
-            sec_hit_pos,
-            sec_pbr,
-            sec_to_eye,
-            sec_base_color,
-            sec_specular_color,
-            sec_sphere_xi0,
-            sec_sphere_xi1,
-            sec_sphere_xi2,
-            sec_sphere_lobe_xi,
+        sec_lighting, rng = _direct_lighting(
+            params, sec_hit_pos, sec_pbr, sec_to_eye, sec_base_color, sec_specular_color, rng
         )
-        radiance = radiance + _mul_vec3(sec_throughput, sec_sphere_contrib)
+        radiance = radiance + _mul_vec3(sec_throughput, sec_lighting)
 
         # Sample next bounce direction (GGX VNDF).
         rng = _pcg_advance(rng)
@@ -3540,11 +3536,7 @@ def primary_raygen(params: PathtraceLaunchParams):
         ):
             break
 
-        completed_thick_exit = wp.bool(
-            sec_pbr.is_thin_walled == 0
-            and _payload_get_front_face(sec_payload) == wp.uint32(0)
-            and (sec_sample.event_type & BSDF_EVENT_TRANSMISSION) != 0
-        )
+        completed_thick_exit = inside and (sec_sample.event_type & BSDF_EVENT_TRANSMISSION) != 0
 
         # Russian roulette.
         if depth >= int(params.russian_roulette_start_bounce) and not completed_thick_exit:
@@ -3561,7 +3553,11 @@ def primary_raygen(params: PathtraceLaunchParams):
         sec_origin = _offset_ray_for_direction(sec_hit_pos, sec_pbr.Ng, sec_sample.direction)
         sec_direction = wp.normalize(sec_sample.direction)
         sec_event_type = sec_sample.event_type
-        bsdf_pdf = wp.max(sec_sample.pdf, 0.0001)
+        # A smooth sheet leaves the incident direction unchanged. Its shadow
+        # counterpart used the preceding surface's PDF, so retain it for MIS.
+        if not _straight_through(sec_pbr, sec_event_type):
+            light_samples = float(params.direct_light_samples)
+            bsdf_pdf = wp.max(sec_sample.pdf, 0.0001)
         if not completed_thick_exit:
             depth = depth + wp.int32(1)
 
@@ -3861,6 +3857,10 @@ def _compute_hit_geometry(params: PathtraceLaunchParams, inst_id: wp.int32, tri_
         geo.uv1 = uv1_0 * b0 + uv1_1 * b1 + uv1_2 * b2
 
     geo.material_id = _resolve_material_id(params, inst_id, render_prim_id, tri_id, tri_count)
+    texture_size = params.compact_materials[int(geo.material_id)].texture_size
+    if texture_size <= 1.0:
+        return geo
+
     # Estimate an isotropic ray footprint from projected pixel width and the
     # triangle's texel density. This gives stable trilinear filtering without
     # tracing ray differentials.
@@ -3876,9 +3876,6 @@ def _compute_hit_geometry(params: PathtraceLaunchParams, inst_id: wp.int32, tri_
     uv0_area = wp.abs(duv0_1[0] * duv0_2[1] - duv0_1[1] * duv0_2[0])
     uv1_area = wp.abs(duv1_1[0] * duv1_2[1] - duv1_1[1] * duv1_2[0])
     uv_area = wp.max(uv0_area, uv1_area)
-    materials = params.compact_materials
-    material = materials[int(geo.material_id)]
-    texture_size = material.texture_size
     incidence = wp.max(wp.abs(wp.dot(to_eye, geo.normal)), 0.25)
     pixel_width = (
         2.0 * wp.optix_get_ray_tmax() * params.cam_tan_half_fov / wp.max(wp.float32(params.height), 1.0) / incidence
@@ -3912,6 +3909,7 @@ def _apply_opacity_fresnel(
 
 @wp.struct
 class AnyHitAlphaResult:
+    material_id: wp.int32
     valid: wp.uint32
     inst_id: wp.int32
     tri_id: wp.int32
@@ -3925,6 +3923,7 @@ def _compute_any_hit_alpha(params: PathtraceLaunchParams) -> AnyHitAlphaResult:
     """Evaluate coverage for triangles and curves through one material path."""
     out = AnyHitAlphaResult()
     out.valid = wp.uint32(0)
+    out.material_id = wp.int32(-1)
     out.inst_id = wp.int32(-1)
     out.tri_id = wp.int32(-1)
     out.alpha = wp.float32(1.0)
@@ -3954,6 +3953,7 @@ def _compute_any_hit_alpha(params: PathtraceLaunchParams) -> AnyHitAlphaResult:
     materials = params.compact_materials
     mat = materials[material_id]
     out.valid = wp.uint32(1)
+    out.material_id = material_id
     out.inst_id = wp.int32(inst_id)
     out.tri_id = wp.int32(primitive_id)
     out.transmission = wp.clamp(mat.transmission, 0.0, 1.0)
@@ -4094,15 +4094,38 @@ def secondary_closest_hit(params: PathtraceLaunchParams):
 def secondary_any_hit(params: PathtraceLaunchParams):
     alpha_hit = _compute_any_hit_alpha(params)
     if alpha_hit.valid == wp.uint32(1):
-        blocking = alpha_hit.alpha * (1.0 - alpha_hit.transmission)
-        if blocking <= 0.001:
+        if alpha_hit.alpha <= 0.001 or (
+            alpha_hit.alpha < 0.999 and _pcg_rand01(_any_hit_rng(alpha_hit.coverage_seed)) > alpha_hit.alpha
+        ):
             wp.optix_ignore_intersection()
             return
-        if blocking < 0.999:
-            rng = _any_hit_rng(alpha_hit.coverage_seed)
-            if _pcg_rand01(rng) > blocking:
-                wp.optix_ignore_intersection()
-                return
+        # Only smooth thin sheets transmit a straight shadow ray. Solid
+        # and rough glass are reached through sampled refracted paths.
+        mat = params.compact_materials[alpha_hit.material_id]
+        if alpha_hit.transmission > 0.0 and mat.is_thin_walled != 0 and mat.roughness <= MICROFACET_MIN_ROUGHNESS:
+            if params.instance_geometry_types.shape[0] > 0 and params.instance_geometry_types[
+                alpha_hit.inst_id
+            ] != wp.uint32(0):
+                geo = _compute_curve_hit_geometry(params, alpha_hit.inst_id, alpha_hit.tri_id)
+            else:
+                geo = _compute_hit_geometry(params, alpha_hit.inst_id, alpha_hit.tri_id)
+            cosine = wp.abs(wp.dot(geo.normal, wp.optix_get_world_ray_direction()))
+            fresnel = wp.clamp(_ior_fresnel(mat.ior, cosine) * mat.specular, 0.0, 1.0)
+            tint = mat.transmission_color
+            if tint[0] < 0.0:
+                tint = mat.base_color
+                if mat.base_color_tex_index >= 0:
+                    uv = _apply_uv_transform(
+                        _select_uv(mat.base_color_tex_coord, geo.uv, geo.uv1), mat.base_color_uv_transform
+                    )
+                    texel = _sample_texture_rgba(params, mat.base_color_tex_index, uv, geo.texture_lod)
+                    tint = _mul_vec3(tint, wp.vec3(texel[0], texel[1], texel[2]))
+            glass = ShadowPayload()
+            wp.optix_load_payload(glass)
+            glass.throughput = _mul_vec3(glass.throughput, tint) * (alpha_hit.transmission * (1.0 - fresnel))
+            wp.optix_store_payload(glass)
+            wp.optix_ignore_intersection()
+            return
 
     payload = ShadowPayload()
     wp.optix_load_payload(payload)
