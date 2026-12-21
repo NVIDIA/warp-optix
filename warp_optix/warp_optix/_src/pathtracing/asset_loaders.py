@@ -158,11 +158,16 @@ def _read_accessor(root: dict, buffers: list[bytes], accessor_index: int) -> np.
             start = offset + i * byte_stride
             end = start + item_size
             out[i] = np.frombuffer(buffer_data[start:end], dtype=scalar_dtype, count=num_components)
-        return out
+    else:
+        total_count = count * num_components
+        out = np.frombuffer(buffer_data, dtype=component_dtype, count=total_count, offset=offset)
+        out = out.reshape(count, num_components)
 
-    total_count = count * num_components
-    arr = np.frombuffer(buffer_data, dtype=component_dtype, count=total_count, offset=offset)
-    return arr.reshape(count, num_components)
+    if accessor.get("normalized", False) and np.issubdtype(out.dtype, np.integer):
+        # Normalized integer attributes (e.g. quantized UVs) map to [0, 1] or [-1, 1].
+        max_value = float(np.iinfo(out.dtype).max)
+        out = np.maximum(out.astype(np.float32) / max_value, -1.0)
+    return out
 
 
 def _load_gltf_images(path: Path, root: dict, buffers: list[bytes]) -> list[np.ndarray | None]:
@@ -326,9 +331,12 @@ def _add_gltf_material(
             out["scale"] = float(t["scale"])
         return out
 
+    emissive_strength = float(ext.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0))
+    specular_ext = ext.get("KHR_materials_specular", {})
+    clearcoat_ext = ext.get("KHR_materials_clearcoat", {})
     kwargs = {
         "base_color": tuple(pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])),
-        "emissive_factor": tuple(m.get("emissiveFactor", [0.0, 0.0, 0.0])),
+        "emissive_factor": tuple(emissive_strength * float(c) for c in m.get("emissiveFactor", [0.0, 0.0, 0.0])),
         "metallic": float(pbr.get("metallicFactor", 1.0)),
         "roughness": float(pbr.get("roughnessFactor", 1.0)),
         "alpha_mode": str(m.get("alphaMode", "OPAQUE")),
@@ -342,6 +350,10 @@ def _add_gltf_material(
         "occlusion_strength": float(m.get("occlusionTexture", {}).get("strength", 1.0)),
         "transmission": float(ext.get("KHR_materials_transmission", {}).get("transmissionFactor", 0.0)),
         "ior": float(ext.get("KHR_materials_ior", {}).get("ior", 1.5)),
+        "specular": float(specular_ext.get("specularFactor", 1.0)),
+        "specular_color": tuple(specular_ext.get("specularColorFactor", [1.0, 1.0, 1.0])),
+        "clearcoat": float(clearcoat_ext.get("clearcoatFactor", 0.0)),
+        "clearcoat_roughness": float(clearcoat_ext.get("clearcoatRoughnessFactor", 0.0)),
         "thickness": float(ext.get("KHR_materials_volume", {}).get("thicknessFactor", 0.0)),
         "attenuation_color": tuple(ext.get("KHR_materials_volume", {}).get("attenuationColor", [1.0, 1.0, 1.0])),
         "attenuation_distance": float(ext.get("KHR_materials_volume", {}).get("attenuationDistance", 1.0e10)),
@@ -434,6 +446,9 @@ def load_scene_from_gltf(scene: Scene, gltf_path: str | Path, root_transform: np
                 if idx.size % 3 != 0:
                     continue
                 tri = idx.reshape(-1, 3).astype(np.uint32)
+                if np.linalg.det(world[:3, :3]) < 0.0:
+                    # Mirroring transforms flip the winding; glTF requires restoring CCW front faces.
+                    tri = tri[:, [0, 2, 1]]
                 stats["t_accessors"] += time.perf_counter() - t_acc
 
                 t_xf = time.perf_counter()
@@ -461,6 +476,10 @@ def load_scene_from_gltf(scene: Scene, gltf_path: str | Path, root_transform: np
 
                 t_mesh = time.perf_counter()
                 mesh = Mesh(world_pos, tri, normals=world_nrm, texcoords=uv0, texcoords1=uv1, material_id=mat_id)
+                if uv0 is not None:
+                    # Mesh derives B from +dP/dv, but glTF's v axis points down the image while
+                    # normal maps encode +Y as image-up, so the bitangent must point along -dP/dv.
+                    mesh.tangents[:, 3] = -mesh.tangents[:, 3]
                 m_idx = scene.add_mesh(mesh)
                 scene.add_instance(m_idx)
                 stats["t_mesh"] += time.perf_counter() - t_mesh

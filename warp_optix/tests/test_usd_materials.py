@@ -370,6 +370,8 @@ def test_separate_roughness_map_is_packed_with_metallic_constant(tmp_path):
         1.0,
         0.8,
         1.0,
+        0,
+        0,
     )
 
     packed = _decode_packed_orm(spec)
@@ -379,6 +381,21 @@ def test_separate_roughness_map_is_packed_with_metallic_constant(tmp_path):
     np.testing.assert_allclose(packed[0, 0, 0], 255)
     np.testing.assert_allclose(packed[0, 0, 1], round((0.1 * 0.2 + (64.0 / 255.0) * 0.8) * 255.0))
     np.testing.assert_allclose(packed[0, 0, 2], 255)
+
+
+def test_preview_surface_roughness_reads_the_connected_texture_channel(tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+    texture_path = tmp_path / "orm.png"
+    Image.fromarray(np.asarray([[[10, 200, 30, 255]]], dtype=np.uint8), mode="RGBA").save(texture_path)
+    connected = type("Input", (), {"GetConnectedSource": lambda self: (object(), "g", "output")})()
+    channel = usd_loader._preview_texture_channel(connected)
+    spec = ("packed_orm", Path(texture_path), Path(texture_path), 0.5, 0.0, 1.0, 1.0, channel, 2)
+
+    packed = _decode_packed_orm(spec)
+
+    assert channel == 1
+    assert packed[0, 0, 1] == 200
+    assert packed[0, 0, 2] == 30
 
 
 def test_omnipbr_separate_maps_select_packed_gltf_workflow(monkeypatch, tmp_path):
