@@ -1881,6 +1881,17 @@ def _offset_ray_for_direction(p: wp.vec3, n: wp.vec3, direction: wp.vec3) -> wp.
     return _offset_ray(p, offset_normal)
 
 
+@wp.func
+def _continuation_ray(p: wp.vec3, n: wp.vec3, direction: wp.vec3, through_surface: bool):
+    if through_surface:
+        # Keep the physical origin for Beer attenuation. Reject self hits
+        # along the ray using position error projected onto the surface normal.
+        scale = wp.abs(p[0] * n[0]) + wp.abs(p[1] * n[1]) + wp.abs(p[2] * n[2])
+        error = wp.max(1.0e-4, (4.0 / 8388608.0) * scale)
+        return p, error / wp.max(0.001, wp.abs(wp.dot(n, direction)))
+    return _offset_ray_for_direction(p, n, direction), 0.001
+
+
 # --- computeLobeWeights + findLobe (pbr_common.h lines 528-593) ---
 # 1:1 translation using actual material properties (except iridescence/dispersion).
 
@@ -3405,7 +3416,9 @@ def primary_raygen(params: PathtraceLaunchParams):
     is_glossy_reflection = wp.bool(bsdf_sample.event_type == BSDF_EVENT_GLOSSY_REFLECTION)
     bsdf_absorbed = wp.bool(bsdf_sample.event_type == BSDF_EVENT_ABSORB)
 
-    sec_origin = _offset_ray_for_direction(hit_pos, pbr_mat.Ng, sec_direction)
+    sec_origin, sec_min = _continuation_ray(
+        hit_pos, pbr_mat.Ng, sec_direction, (sec_event_type & BSDF_EVENT_TRANSMISSION) != 0
+    )
     max_depth = wp.int32(params.max_bounces) if params.max_bounces > wp.uint32(0) else wp.int32(1)
     depth = wp.int32(1)
     use_path_reg = (params.flags & FLAGS_USE_PATH_REGULARIZATION) != wp.uint32(0)
@@ -3434,7 +3447,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             sec_direction,
             1.0e16,
             sec_payload,
-            0.001,
+            sec_min,
             0.0,
             wp.uint32(255),
             wp.uint32(0) if inside or (sec_event_type & BSDF_EVENT_TRANSMISSION) != 0 else ray_flags,
@@ -3521,7 +3534,7 @@ def primary_raygen(params: PathtraceLaunchParams):
                 break
             transmission = _sheet_transmission(sec_pbr, sec_direction)
             sec_throughput = _mul_vec3(sec_throughput, transmission)
-            sec_origin = _offset_ray_for_direction(sec_hit_pos, sec_pbr.Ng, sec_direction)
+            sec_origin, sec_min = _continuation_ray(sec_hit_pos, sec_pbr.Ng, sec_direction, True)
             continue
 
         sec_base_color = sec_pbr.diffuse
@@ -3599,9 +3612,11 @@ def primary_raygen(params: PathtraceLaunchParams):
                 break
             sec_throughput = sec_throughput / rr_prob
 
-        sec_origin = _offset_ray_for_direction(sec_hit_pos, sec_pbr.Ng, sec_sample.direction)
         sec_direction = wp.normalize(sec_sample.direction)
         sec_event_type = sec_sample.event_type
+        sec_origin, sec_min = _continuation_ray(
+            sec_hit_pos, sec_pbr.Ng, sec_direction, inside or (sec_event_type & BSDF_EVENT_TRANSMISSION) != 0
+        )
         # A smooth sheet leaves the incident direction unchanged. Its shadow
         # counterpart used the preceding surface's PDF, so retain it for MIS.
         if not _straight_through(sec_pbr, sec_event_type):

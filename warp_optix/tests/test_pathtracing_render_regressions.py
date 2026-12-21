@@ -542,3 +542,35 @@ def test_baked_occlusion_preserves_direct_light_across_sample_counts():
             assert api._viewer._accum_buffer.numpy()[..., :3].mean() == pytest.approx(0.2, rel=0.02)
     finally:
         api.close()
+
+
+@pytest.mark.parametrize("offset, thickness", [(0.0, 0.0005), (1000.0, 0.004)])
+def test_solid_glass_absorption_at_small_scales(offset, thickness):
+    """A lateral translation must not shorten the optical path through a pane."""
+    api = _new_gpu_api(max_bounces=10)
+    try:
+        tint = (0.25, 0.5, 1.0)
+        glass = api.scene.materials.add_gltf_material(
+            metallic=0.0,
+            roughness=0.0,
+            transmission=1.0,
+            ior=1.5,
+            thickness=thickness,
+            attenuation_color=tint,
+            attenuation_distance=thickness,
+        )
+        api.add_box((offset - 2, -2, -thickness), (offset + 2, 2, 0), glass)
+        api.set_camera_look_at((offset, 0, 1), (offset, 0, 0), fov=1)
+        api.build_scene()
+        api.set_environment_color((1, 1, 1))
+        api.set_ray_budget(samples_per_frame=16)
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        rgb = api._viewer._accum_buffer.numpy()[..., :3].mean(axis=(0, 1))
+        # Normal-incidence reflection plus all internally reflected paths in a white environment.
+        fresnel = ((1.5 - 1) / (1.5 + 1)) ** 2
+        attenuation = np.asarray(tint)
+        expected = fresnel + (1 - fresnel) ** 2 * attenuation / (1 - fresnel * attenuation)
+        np.testing.assert_allclose(rgb, expected, atol=0.01)
+    finally:
+        api.close()
