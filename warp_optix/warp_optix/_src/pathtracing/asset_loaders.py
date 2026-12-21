@@ -135,7 +135,9 @@ def _node_local_matrix(node: dict) -> np.ndarray:
     return m
 
 
-def _read_accessor(root: dict, buffers: list[bytes], accessor_index: int) -> np.ndarray:
+def _read_accessor(
+    root: dict, buffers: list[bytes], accessor_index: int, *, allow_normalized: bool = True
+) -> np.ndarray:
     accessors = root.get("accessors", [])
     buffer_views = root.get("bufferViews", [])
     accessor = accessors[accessor_index]
@@ -163,7 +165,7 @@ def _read_accessor(root: dict, buffers: list[bytes], accessor_index: int) -> np.
         out = np.frombuffer(buffer_data, dtype=component_dtype, count=total_count, offset=offset)
         out = out.reshape(count, num_components)
 
-    if accessor.get("normalized", False) and np.issubdtype(out.dtype, np.integer):
+    if allow_normalized and accessor.get("normalized", False) and np.issubdtype(out.dtype, np.integer):
         # Normalized integer attributes (e.g. quantized UVs) map to [0, 1] or [-1, 1].
         max_value = float(np.iinfo(out.dtype).max)
         out = np.maximum(out.astype(np.float32) / max_value, -1.0)
@@ -440,7 +442,8 @@ def load_scene_from_gltf(scene: Scene, gltf_path: str | Path, root_transform: np
                     uv1 = _read_accessor(root, buffers, int(attrs["TEXCOORD_1"])).astype(np.float32)
 
                 if "indices" in prim:
-                    idx = _read_accessor(root, buffers, int(prim["indices"])).reshape(-1)
+                    # Indices are never normalized, even if a malformed file says so.
+                    idx = _read_accessor(root, buffers, int(prim["indices"]), allow_normalized=False).reshape(-1)
                 else:
                     idx = np.arange(pos.shape[0], dtype=np.uint32)
                 if idx.size % 3 != 0:

@@ -85,6 +85,19 @@ def test_texture_budget_proportionally_downscales_large_atlas():
     assert _fit_textures_to_budget(textures, max_bytes=4096) is textures
 
 
+def test_texture_budget_counts_srgb_textures_at_16_bits():
+    pytest.importorskip("PIL")
+    textures = [np.zeros((16, 16, 4), dtype=np.uint8) for _ in range(2)]
+    # Fits as 8-bit (2 KiB + mips) but not once the color texture is stored as 16-bit.
+    max_bytes = 3200
+
+    assert _fit_textures_to_budget(textures, max_bytes=max_bytes) is textures
+    resized = _fit_textures_to_budget(textures, max_bytes=max_bytes, srgb_indices={0})
+
+    assert resized[0].shape[0] < textures[0].shape[0]
+    assert (resized[0].nbytes * 2 + resized[1].nbytes) * _MIP_CHAIN_MEMORY_FACTOR <= max_bytes
+
+
 @pytest.mark.parametrize("free_memory", [8192, 1024])
 def test_texture_budget_keeps_gpu_headroom(monkeypatch, free_memory):
     """Keep source textures when free VRAM leaves headroom; otherwise downscale."""
