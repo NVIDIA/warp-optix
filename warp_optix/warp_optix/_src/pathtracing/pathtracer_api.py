@@ -69,6 +69,7 @@ class PathTracer:
         denoiser: str | None = None,
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
+        restir_gi: bool = False,
     ):
         self.width = int(width)
         self.height = int(height)
@@ -81,6 +82,7 @@ class PathTracer:
             accumulate_samples=False,
             samples_per_frame=samples_per_frame,
             max_bounces=max_bounces,
+            restir_gi=restir_gi,
             direct_light_samples=direct_light_samples,
             russian_roulette_start_bounce=russian_roulette_start_bounce,
             enable_texture_mipmaps=enable_texture_mipmaps,

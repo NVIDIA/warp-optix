@@ -32,7 +32,7 @@ import warp as wp
 import warp_optix as wo
 
 from . import pathtracing_warp_kernels as pwk
-from .color_utils import srgb_to_linear_u8
+from .color_utils import srgb_to_linear_u16
 from .materials import ALPHA_OPAQUE, MaterialManager
 
 logger = logging.getLogger(__name__)
@@ -651,6 +651,7 @@ class Scene:
         # GPU buffers
         self._render_primitives = None
         self._instance_material_ids = None
+        self._absorption = None
         self._compact_materials = None
         self._compact_material_floats = None
         self._instance_render_prim_ids = None
@@ -858,7 +859,10 @@ class Scene:
         append: bool = False,
     ):
         """
-        Set glTF texture list as normalized RGBA8 images.
+        Set glTF texture list as normalized RGBA images.
+
+        Data textures are stored as RGBA8. Color (sRGB) textures are decoded to
+        linear RGBA16 so dark values keep their precision.
 
         Args:
             textures: RGBA uint8 textures, or float textures in normalized [0,1] space.
@@ -875,8 +879,9 @@ class Scene:
             else:
                 tex_u8 = np.clip(np.asarray(tex) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
             if tex_idx in srgb_indices:
-                tex_u8 = tex_u8.copy()
-                tex_u8[..., :3] = srgb_to_linear_u8(tex_u8[..., :3])
+                tex_u16 = tex_u8.astype(np.uint16) * np.uint16(257)
+                tex_u16[..., :3] = srgb_to_linear_u16(tex_u8[..., :3])
+                return tex_u16
             return tex_u8
 
         workers = _texture_worker_count(len(textures))
@@ -1516,6 +1521,7 @@ class Scene:
         self._tlas_updates_since_build = 0
         self.materials.clear()
         self._instance_material_ids = None
+        self._absorption = None
         self._compact_materials = None
         self._compact_material_floats = None
         self._instance_render_prim_ids = None
@@ -1661,7 +1667,13 @@ class Scene:
                 and len(opaque) > 0
                 and bool(opaque[np.clip(geometry.material_ids, 0, len(opaque) - 1)].all())
             )
-            geometry_flags = wo.GeometryFlags.DISABLE_ANYHIT if all_opaque else wo.GeometryFlags.NONE
+            # Shadow rays multiply thin-sheet transmittance in any-hit, which is
+            # not idempotent: OptiX may otherwise call any-hit twice per primitive.
+            # Opaque geometry needs it too, since a non-opaque instance material
+            # override enforces any-hit on it.
+            geometry_flags = wo.GeometryFlags.REQUIRE_SINGLE_ANYHIT_CALL
+            if all_opaque:
+                geometry_flags |= wo.GeometryFlags.DISABLE_ANYHIT
             if geometry.primitive_type == "triangles":
                 build_input = wo.triangles(
                     geometry.d_vertices, geometry.d_indices, flags=geometry_flags, validate=False
@@ -1968,6 +1980,9 @@ class Scene:
             ],
             align=True,
         )
+        # Beer-Lambert absorption per world unit. Keep the shared compact
+        # material layout unchanged and allocate only for absorbing volumes.
+        absorption = np.zeros((self.materials.count, 3), dtype=np.float32)
         compact = np.zeros(self.materials.count, dtype=compact_dt)
         for i, mat in enumerate(self.materials._materials):
             compact[i]["baseColor"] = mat["pbrBaseColorFactor"][:3]
@@ -2009,6 +2024,10 @@ class Scene:
             compact[i]["sheenColor"] = mat["sheenColorFactor"]
             compact[i]["diffuseTransmissionFactor"] = mat["diffuseTransmissionFactor"]
             compact[i]["diffuseTransmissionColor"] = mat["diffuseTransmissionColor"]
+            if mat["thicknessFactor"] > 0:
+                absorption[i] = -np.log(np.clip(mat["attenuationColor"], 1.0e-30, 1.0)) / max(
+                    mat["attenuationDistance"], 1.0e-6
+                )
             compact[i]["isThinWalled"] = 1 if mat["thicknessFactor"] == 0.0 else 0
             compact[i]["clearcoatNormalTexIndex"] = mat["clearcoatNormalTexture"]["index"]
             compact[i]["clearcoatNormalTexCoord"] = mat["clearcoatNormalTexture"]["texCoord"]
@@ -2074,6 +2093,7 @@ class Scene:
                 mat["clearcoatNormalTexture"]["uvTransform12"],
             )
         compact_bytes = compact.view(np.uint8).reshape(-1)
+        self._absorption = wp.array(absorption, dtype=wp.vec3, device=self.device) if absorption.any() else None
         self._compact_materials = wp.array(compact_bytes, dtype=wp.uint8, device=self.device)
         self._compact_material_floats = None
 

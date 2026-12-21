@@ -243,3 +243,29 @@ def test_denoiser_requires_every_guide_and_rejects_use_after_close():
     denoiser.close()  # idempotent
     with pytest.raises(RuntimeError, match="closed"):
         denoiser.apply(inputs, view_matrix=VIEW, projection_matrix=PROJECTION)
+
+
+@requires_dlss
+def test_restir_gi_dlss_reprojection_and_resize():
+    api = PathTracer(640, 360, denoiser="dlss", restir_gi=True, enable_set=False)
+    try:
+        api.initialize()
+        api.add_box((-3, -2, -1), (3, 2, 0), api.create_diffuse_material((0.8, 0.5, 0.2)))
+        api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+        api.build_scene()
+        api.set_environment_color((1, 1, 1))
+        for width, quality in ((640, "balanced"), (768, "dlaa")):
+            api.resize(width, 360)
+            api.set_denoiser("dlss", dlss_quality=quality)
+            for step in range(4):
+                api.set_camera_look_at((0.05 * step, 0, 3), (0, 0, 0))
+                api.render_frame()
+                assert api.active_denoiser == "dlss"
+                assert api._viewer._launch_params.gi_history == (step > 0)
+                frame = api.get_frame()
+                assert frame.shape[:2] == (360, width)
+                assert np.isfinite(frame).all() and frame[..., :3].mean() > 0.05
+            assert (api.render_resolution[0] < width) == (quality == "balanced")
+            assert api._viewer._gi[0].shape == api.render_resolution[::-1]
+    finally:
+        api.close()

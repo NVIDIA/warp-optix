@@ -175,6 +175,7 @@ class Renderer:
         denoiser: str | None = None,
         optix_upscale: bool = False,
         dlss_quality: str = "balanced",
+        restir_gi: bool = False,
     ):
         """
         Initialize the path tracing viewer.
@@ -190,6 +191,7 @@ class Renderer:
         self.frame_index = 0
         self.sample_index = 0
         self.accumulate_samples = accumulate_samples
+        self.restir_gi = restir_gi
         self.samples_per_frame = max(1, int(samples_per_frame))
         self.max_bounces = max(1, int(max_bounces))
         self._pipeline_max_bounces = self.max_bounces
@@ -234,6 +236,7 @@ class Renderer:
         # OptiX state (initialized in build())
         self._device = None
         self._pipeline = None
+        self._pipelines = {}
 
         # Scene
         self._scene = None
@@ -458,7 +461,11 @@ class Renderer:
         russian_roulette_start_bounce: int | None = None,
         samples_per_frame: int | None = None,
     ) -> None:
-        """Adjust runtime ray budgets without rebuilding the OptiX pipeline."""
+        """Adjust runtime ray budgets without rebuilding the scene.
+
+        With ReSTIR GI off, switching between one and multiple direct light
+        samples can compile a second pipeline on first use. Both are cached.
+        """
         if max_bounces is not None:
             value = int(max_bounces)
             if value < 1 or value > self._pipeline_max_bounces:
@@ -467,11 +474,16 @@ class Renderer:
                     f"[1, {self._pipeline_max_bounces}]; construct the viewer with a "
                     "larger max_bounces value to raise the compiled limit"
                 )
+            if self.max_bounces != value:
+                self._reset_lighting_history()
             self.max_bounces = value
         if direct_light_samples is not None:
             value = int(direct_light_samples)
             if value < 1:
                 raise ValueError("direct_light_samples must be at least 1")
+            # Stored GI paths include MIS weights for the previous sample count.
+            if self.direct_light_samples != value:
+                self._reset_lighting_history()
             self.direct_light_samples = value
         if russian_roulette_start_bounce is not None:
             value = int(russian_roulette_start_bounce)
@@ -569,7 +581,7 @@ class Renderer:
         """
         env_map = EnvironmentMap()
         if env_map.load_from_file(hdr_path, scaling=scaling):
-            self._env_map = env_map
+            self._replace_environment(env_map)
         else:
             logger.warning("Failed to load HDR environment: %s", hdr_path)
 
@@ -581,12 +593,20 @@ class Renderer:
             color: RGB color values
         """
         env_map = EnvironmentMap()
-        if env_map.load_from_color(color):
-            self._env_map = env_map
+        if env_map.load_from_color(color, width=1, height=1):
+            self._replace_environment(env_map)
 
     def clear_environment_map(self):
         """Clear the HDR environment map and use procedural sky only."""
-        self._env_map = None
+        self._replace_environment(None)
+
+    def _replace_environment(self, env_map: EnvironmentMap | None):
+        self._env_map = env_map
+        self._reset_lighting_history()
+
+    def _reset_lighting_history(self):
+        self.frame_index = 0
+        self._denoiser_reset_history = True
 
     @property
     def tonemapped_output(self):
@@ -635,7 +655,7 @@ class Renderer:
             self._reset_launch_params()
             self._init_denoiser()
 
-            self._create_pipeline()
+            self._select_pipeline()
 
             logger.info("OptiX path tracing viewer build complete.")
         except BaseException:
@@ -691,6 +711,8 @@ class Renderer:
         """Create output buffers."""
         # HDR color buffer
         self._color_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
+        shape = (self._render_height, self._render_width) if self.restir_gi else (0, 0)
+        self._gi = [wp.empty(shape, dtype=pwk.GISample, device="cuda") for _ in range(2)]
         self._sky_lut_buffer = wp.empty((1024, 2048), dtype=wp.vec4, device="cuda")
         self._sky_lut_state = None
         self._accum_buffer = wp.zeros((self._render_height, self._render_width), dtype=wp.vec4, device="cuda")
@@ -761,21 +783,30 @@ class Renderer:
                 stream=self._render_stream,
             )
 
-    def _create_pipeline(self):
-        """Create the OptiX pipeline with primary and shadow/visibility ray types.
+    def _select_pipeline(self):
+        """Select the OptiX pipeline for the current lighting budget.
 
         The scene takes each geometry's instance SBT offset from the same
         ``pwk.SBT`` layout. Bounces iterate in raygen, so hit and miss programs
         never trace recursively.
         """
+        # Cache both variants lazily so changing the ray budget never
+        # invalidates a pipeline still in use by an asynchronous launch.
+        raygen = (
+            pwk.single_sample_raygen if not self.restir_gi and self.direct_light_samples == 1 else pwk.primary_raygen
+        )
+        if raygen in self._pipelines:
+            self._pipeline = self._pipelines[raygen]
+            return
         self._pipeline = wo.Pipeline(
-            pwk.primary_raygen,
+            raygen,
             sbt=pwk.SBT,
             payload_words=19,
             graph_flags=wo.TraversableGraphFlags.ALLOW_SINGLE_LEVEL_INSTANCING,
             module_options={"fast_math": True},
             device=self._device,
         )
+        self._pipelines[raygen] = self._pipeline
 
     @staticmethod
     def _halton(index: int, base: int) -> float:
@@ -895,8 +926,13 @@ class Renderer:
 
         p = self._launch_params
         frame_index = self.sample_index if frame_index_override is None else int(frame_index_override)
+        previous_jitter = self._last_jitter
         if self.use_halton_jitter and self._optix_denoiser is None:
-            self._last_jitter = (self._halton(frame_index, 2) - 0.5, self._halton(frame_index, 3) - 0.5)
+            # DLSS is told one jitter per frame, so every sample of a frame shares it.
+            jitter_index = frame_index
+            if self._dlss_denoiser is not None:
+                jitter_index = self.sample_index // self.samples_per_frame
+            self._last_jitter = (self._halton(jitter_index, 2) - 0.5, self._halton(jitter_index, 3) - 0.5)
         else:
             self._last_jitter = (0.0, 0.0)
         env_map = self._env_map
@@ -911,6 +947,10 @@ class Renderer:
             "width": self._render_width,
             "height": self._render_height,
             "frame_index": frame_index,
+            "gi_decorrelate": self._dlss_denoiser is not None,
+            "gi_previous_jitter": previous_jitter,
+            "gi_reproject": frame_index == self.sample_index,
+            "gi_history": frame_index > 0 and (frame_index != self.sample_index or not self._denoiser_reset_history),
             "max_bounces": self.max_bounces,
             "direct_light_samples": self.direct_light_samples,
             "russian_roulette_start_bounce": self.russian_roulette_start_bounce,
@@ -1040,6 +1080,7 @@ class Renderer:
                 scene.instance_count,
                 pwk.TransformMatrix3x4,
             ),
+            "absorption": scene._absorption,
             "compact_materials": self._array_view(
                 "compact_materials", scene._compact_materials, scene.materials.count, pwk.CompactMaterial
             ),
@@ -1054,6 +1095,8 @@ class Renderer:
             "packed_material_ids": scene._packed_material_ids,
             "textures": scene._texture_data,
             "color_output": self._color_buffer,
+            "gi_previous": self._gi[1 - frame_index % 2],
+            "gi_current": self._gi[frame_index % 2],
             "normal_roughness_output": self._normal_roughness_buffer,
             "motion_output": self._motion_buffer,
             "depth_output": self._depth_buffer,
@@ -1194,6 +1237,7 @@ class Renderer:
             if self.denoiser_error:
                 logger.warning("Denoiser fallback: %s", self.denoiser_error)
             self._denoiser_status_reported = True
+        self._select_pipeline()
         self._update_device_camera()
 
         camera = self._camera_matrices()
@@ -1224,17 +1268,16 @@ class Renderer:
                 jitter=(-self._last_jitter[0], -self._last_jitter[1]),
                 reset=reset_temporal or self._denoiser_reset_history,
             )
-            self._denoiser_reset_history = False
             self._process_output(output, resize_final_to_render=False)
         elif self._optix_denoiser is not None:
             output = self._optix_denoiser.apply(
                 self._denoiser_inputs(frame),
                 reset=reset_temporal or self._denoiser_reset_history,
             )
-            self._denoiser_reset_history = False
             self._process_output(output, resize_final_to_render=False)
         else:
             self._process_output(frame, resize_final_to_render=True)
+        self._denoiser_reset_history = False
         self.sample_index += samples_this_frame
 
     def get_output(self) -> np.ndarray:
@@ -1259,8 +1302,9 @@ class Renderer:
         self._destroy_denoisers()
         # Close explicitly rather than relying on refcounting: other objects
         # (e.g. a UsdScene handle held by the caller) may still reference the scene.
-        if self._pipeline is not None:
-            self._pipeline.close()
+        for pipeline in self._pipelines.values():
+            pipeline.close()
+        self._pipelines.clear()
         if self._scene is not None:
             self._scene.close()
         self._device = None
