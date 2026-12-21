@@ -444,3 +444,52 @@ def test_oblique_ray_through_parallel_glass():
         assert abs(int(np.argmax(profile > 0.5)) - 64) <= 1
     finally:
         api.close()
+
+
+@pytest.mark.parametrize("sky, expected", [(0.0, 0.2), (1.0, 0.8)])
+def test_nearest_sphere_blocks_lights_and_environment(sky, expected):
+    """A unit-radiance sphere fills a cone with sin(theta) = 1/2 at the receiver."""
+    api = _new_gpu_api()
+    try:
+        wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+        api.add_box((-2, -2, -1), (2, 2, 0), wall)
+        api.set_camera_look_at((0, 0, 1), (0, 0, 0), fov=1)
+        api.scene.add_light_sphere((0, 0, 3), 1.5, (1, 1, 1), 1)
+        api.scene.add_light_sphere((0, 0, 6), 1, (1, 1, 1), 100)
+        api.build_scene()
+        api.set_environment_color((sky,) * 3)
+        for count in (1, 8):
+            api.set_ray_budget(direct_light_samples=count, samples_per_frame=32)
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            rgb = api._viewer._accum_buffer.numpy()[..., :3]
+            assert rgb.mean() == pytest.approx(expected, rel=0.02)
+    finally:
+        api.close()
+
+
+def test_restir_reset_removes_previous_camera_with_multiple_samples():
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device unavailable")
+
+    def render(start_x):
+        api = PathTracer(96, 64, denoiser="none", enable_set=False, restir_gi=True, samples_per_frame=4)
+        try:
+            api.initialize()
+            api.add_box((-5, -5, -1), (5, 5, 0), api.create_diffuse_material((0.8,) * 3))
+            api.set_camera_look_at((start_x, 0, 3), (start_x, 0, 0))
+            api.build_scene()
+            api.set_environment_color((1, 1, 1))
+            api.render_frame()
+            api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+            api.reset_temporal_history()
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            return api._viewer._accum_buffer.numpy().copy(), api._viewer._motion_buffer.numpy().copy()
+        finally:
+            api.close()
+
+    static, _ = render(0)
+    moved, motion = render(1)
+    assert np.max(np.abs(motion)) > 1
+    np.testing.assert_array_equal(moved, static)

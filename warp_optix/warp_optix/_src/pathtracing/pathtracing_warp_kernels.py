@@ -226,6 +226,8 @@ class GISample:
 class PathtraceLaunchParams:
     gi_previous: wp.array2d(dtype=GISample)
     gi_current: wp.array2d(dtype=GISample)
+    gi_previous_jitter: wp.vec2
+    gi_reproject: wp.bool
     gi_history: wp.bool
     gi_decorrelate: wp.bool
     tlas: wp.uint64
@@ -1145,12 +1147,34 @@ class LightSample:
     pdf: wp.float32
 
 
+@wp.func
+def _sphere_distance(to_center: wp.vec3, direction: wp.vec3, radius_squared: float):
+    # Project onto the ray instead of subtracting two large squared
+    # distances, which loses the entire silhouette of small distant lights.
+    perpendicular = wp.cross(to_center, direction)
+    discriminant = radius_squared - wp.dot(perpendicular, perpendicular)
+    if discriminant < 0.0:
+        return -1.0
+    center_t = wp.dot(to_center, direction)
+    root = wp.sqrt(discriminant)
+    near = center_t - root
+    return near if near > 0.001 else center_t + root
+
+
+@wp.func
+def _sphere_cone_width(radius_squared: float, distance_squared: float):
+    # Stable 1 - cos(theta_max) even when cos(theta_max) rounds to one.
+    sin_squared = radius_squared / distance_squared
+    return sin_squared / (1.0 + wp.sqrt(wp.max(1.0 - sin_squared, 0.0)))
+
+
 @wp.struct
 class SphereLightSample:
     direction: wp.vec3
     radiance: wp.vec3
     pdf: wp.float32
     distance: wp.float32
+    index: wp.int32
 
 
 @wp.func
@@ -1173,6 +1197,7 @@ def _sample_sphere_light(
 
     scaled_index = xi0 * wp.float32(count)
     index = wp.min(int(scaled_index), count - 1)
+    sample.index = index
     light = params.sphere_lights[index]
     center = wp.vec3(
         light.position_radius[0],
@@ -1183,20 +1208,19 @@ def _sample_sphere_light(
     to_center = center - position
     distance_squared = wp.dot(to_center, to_center)
     radius_squared = radius * radius
-    if distance_squared <= radius_squared * 1.0001:
+    if distance_squared <= radius_squared:
         z = xi1 * 2.0 - 1.0
         phi = xi2 * 2.0 * wp.pi
         radial = wp.sqrt(wp.max(1.0 - z * z, 0.0))
         sample.direction = wp.vec3(radial * wp.cos(phi), z, radial * wp.sin(phi))
-        sample.distance = radius
         sample.pdf = 1.0 / (4.0 * wp.pi * wp.float32(count))
     else:
         distance = wp.sqrt(distance_squared)
         axis = to_center / distance
-        cos_theta_max = wp.sqrt(wp.max(1.0 - radius_squared / distance_squared, 0.0))
-        one_minus_cos = radius_squared / (distance_squared * wp.max(1.0 + cos_theta_max, 1.0e-6))
-        cos_theta = 1.0 - xi1 * one_minus_cos
-        sin_theta = wp.sqrt(wp.max(1.0 - cos_theta * cos_theta, 0.0))
+        one_minus_cos = _sphere_cone_width(radius_squared, distance_squared)
+        offset = xi1 * one_minus_cos
+        cos_theta = 1.0 - offset
+        sin_theta = wp.sqrt(offset * (2.0 - offset))
         phi = xi2 * 2.0 * wp.pi
         helper = wp.vec3(0.0, 0.0, 1.0) if wp.abs(axis[2]) < 0.999 else wp.vec3(1.0, 0.0, 0.0)
         tangent = wp.normalize(wp.cross(helper, axis))
@@ -1204,16 +1228,15 @@ def _sample_sphere_light(
         sample.direction = wp.normalize(
             tangent * (sin_theta * wp.cos(phi)) + bitangent * (sin_theta * wp.sin(phi)) + axis * cos_theta
         )
-        center_t = wp.dot(to_center, sample.direction)
-        discriminant = radius_squared - (distance_squared - center_t * center_t)
-        sample.distance = center_t - wp.sqrt(wp.max(discriminant, 0.0))
-        sample.pdf = 1.0 / (2.0 * wp.pi * wp.max(one_minus_cos, 1.0e-8) * wp.float32(count))
+        sample.pdf = 1.0 / (2.0 * wp.pi * one_minus_cos * wp.float32(count))
+    sample.distance = _sphere_distance(to_center, sample.direction, radius_squared)
     sample.radiance = light.radiance * params.analytic_light_intensity
     return sample
 
 
 @wp.struct
 class SphereLightRayHit:
+    index: wp.int32
     radiance: wp.vec3
     pdf: wp.float32
     distance: wp.float32
@@ -1228,6 +1251,7 @@ def _intersect_sphere_lights(
 ) -> SphereLightRayHit:
     """Return the nearest finite analytic emitter along a secondary ray."""
     hit = SphereLightRayHit()
+    hit.index = -1
     hit.radiance = wp.vec3(0.0)
     hit.pdf = 0.0
     hit.distance = max_distance
@@ -1244,25 +1268,18 @@ def _intersect_sphere_lights(
             light.position_radius[2],
         )
         radius = wp.max(light.position_radius[3], 1.0e-5)
-        offset = origin - center
-        half_b = wp.dot(offset, direction)
-        c = wp.dot(offset, offset) - radius * radius
-        discriminant = half_b * half_b - c
-        if discriminant >= 0.0:
-            root = wp.sqrt(discriminant)
-            distance = -half_b - root
-            if distance <= 0.001:
-                distance = -half_b + root
-            if distance > 0.001 and distance < hit.distance:
-                center_distance_sq = wp.dot(offset, offset)
-                if center_distance_sq <= radius * radius * 1.0001:
-                    hit.pdf = 1.0 / (4.0 * wp.pi * wp.float32(count))
-                else:
-                    cos_theta_max = wp.sqrt(wp.max(1.0 - radius * radius / center_distance_sq, 0.0))
-                    one_minus_cos = (radius * radius) / (center_distance_sq * wp.max(1.0 + cos_theta_max, 1.0e-6))
-                    hit.pdf = 1.0 / (2.0 * wp.pi * wp.max(one_minus_cos, 1.0e-8) * wp.float32(count))
-                hit.distance = distance
-                hit.radiance = light.radiance * params.analytic_light_intensity
+        to_center = center - origin
+        distance = _sphere_distance(to_center, direction, radius * radius)
+        if distance > 0.001 and distance < hit.distance:
+            center_distance_sq = wp.dot(to_center, to_center)
+            if center_distance_sq <= radius * radius:
+                hit.pdf = 1.0 / (4.0 * wp.pi * wp.float32(count))
+            else:
+                one_minus_cos = _sphere_cone_width(radius * radius, center_distance_sq)
+                hit.pdf = 1.0 / (2.0 * wp.pi * one_minus_cos * wp.float32(count))
+            hit.distance = distance
+            hit.index = index
+            hit.radiance = light.radiance * params.analytic_light_intensity
         index = index + wp.int32(1)
     return hit
 
@@ -2511,8 +2528,18 @@ def _straight_through(material: ShadedHitData, event: wp.int32):
 
 @wp.func
 def _shadow_transmittance(
-    params: PathtraceLaunchParams, origin: wp.vec3, direction: wp.vec3, distance: float, flags: wp.uint32
+    params: PathtraceLaunchParams,
+    origin: wp.vec3,
+    direction: wp.vec3,
+    distance: float,
+    flags: wp.uint32,
+    check_lights: bool = True,
 ):
+    # Analytic emitters are absent from the TLAS. Match the closest
+    # emitter seen by BSDF rays for both direct lighting and GI reuse.
+    if check_lights and params.sphere_light_count > wp.uint32(0):
+        if _intersect_sphere_lights(params, origin, direction, distance).index >= 0:
+            return wp.vec3(0.0)
     shadow = ShadowPayload()
     shadow.visible = wp.uint32(0)
     shadow.throughput = wp.vec3(1.0)
@@ -2558,6 +2585,11 @@ def _sample_sphere_light_contribution(
     ):
         return contribution
 
+    if params.sphere_light_count > wp.uint32(1):
+        nearest = _intersect_sphere_lights(params, position, sample.direction, 1.0e16)
+        if nearest.index != sample.index:
+            return contribution
+
     evaluated = _bsdf_evaluate(
         to_eye,
         sample.direction,
@@ -2590,7 +2622,7 @@ def _sample_sphere_light_contribution(
 
     origin = _offset_ray_for_direction(position, material.Ng, sample.direction)
     visibility = _shadow_transmittance(
-        params, origin, sample.direction, wp.max(sample.distance - 0.001, 0.001), wp.uint32(0)
+        params, origin, sample.direction, wp.max(sample.distance - 0.001, 0.001), wp.uint32(0), False
     )
     if wp.dot(visibility, visibility) > 0.0:
         bsdf = evaluated.bsdf_diffuse + evaluated.bsdf_glossy
@@ -2939,6 +2971,11 @@ def _resample_gi(
     total = _sky_rgb_luminance(incoming)
     # Spread shared paths over a wider area for RR to avoid locally correlated noise.
     radius = 16.0 if params.gi_decorrelate else 6.0
+    # Only the first sample reads the previous frame. Later samples use
+    # the same transforms. DLSS motion excludes both samples' jitter.
+    offset = params.jitter - params.gi_previous_jitter
+    if params.gi_reproject:
+        offset = offset + motion
     shift = _hash_u32(params.frame_index)
     for i in range(3):
         # Camera and object vectors are current-to-previous in render pixels.
@@ -2947,8 +2984,8 @@ def _resample_gi(
         if i > 0:
             dx = 2.0 * radius * _rand01_from_seed(shift, wp.uint32(2 * i)) - radius
             dy = 2.0 * radius * _rand01_from_seed(shift, wp.uint32(2 * i + 1)) - radius
-        u = x + int(wp.floor(motion[0] + dx + 0.5))
-        v = y + int(wp.floor(motion[1] + dy + 0.5))
+        u = x + int(wp.floor(offset[0] + dx + 0.5))
+        v = y + int(wp.floor(offset[1] + dy + 0.5))
         if u < 0 or v < 0 or u >= int(params.width) or v >= int(params.height):
             continue
         q = params.gi_previous[v, u]

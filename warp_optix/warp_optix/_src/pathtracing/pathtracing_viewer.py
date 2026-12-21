@@ -912,6 +912,7 @@ class Renderer:
 
         p = self._launch_params
         frame_index = self.sample_index if frame_index_override is None else int(frame_index_override)
+        previous_jitter = self._last_jitter
         if self.use_halton_jitter and self._optix_denoiser is None:
             self._last_jitter = (self._halton(frame_index, 2) - 0.5, self._halton(frame_index, 3) - 0.5)
         else:
@@ -929,6 +930,8 @@ class Renderer:
             "height": self._render_height,
             "frame_index": frame_index,
             "gi_decorrelate": self._dlss_denoiser is not None,
+            "gi_previous_jitter": previous_jitter,
+            "gi_reproject": frame_index == self.sample_index,
             "gi_history": frame_index > 0 and (frame_index != self.sample_index or not self._denoiser_reset_history),
             "max_bounces": self.max_bounces,
             "direct_light_samples": self.direct_light_samples,
