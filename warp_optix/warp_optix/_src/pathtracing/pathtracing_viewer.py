@@ -914,7 +914,11 @@ class Renderer:
         frame_index = self.sample_index if frame_index_override is None else int(frame_index_override)
         previous_jitter = self._last_jitter
         if self.use_halton_jitter and self._optix_denoiser is None:
-            self._last_jitter = (self._halton(frame_index, 2) - 0.5, self._halton(frame_index, 3) - 0.5)
+            # DLSS is told one jitter per frame, so every sample of a frame shares it.
+            jitter_index = frame_index
+            if self._dlss_denoiser is not None:
+                jitter_index = self.sample_index // self.samples_per_frame
+            self._last_jitter = (self._halton(jitter_index, 2) - 0.5, self._halton(jitter_index, 3) - 0.5)
         else:
             self._last_jitter = (0.0, 0.0)
         env_map = self._env_map

@@ -8,7 +8,7 @@ from .pathtracing_warp_kernels import (
     PathtraceLaunchParams,
     _compute_ray_dir,
     _compute_ray_origin,
-    _mul_mat3x3_cm,
+    _depth_per_distance,
     _pcg_rand01,
     _sample_environment,
     _xxhash32,
@@ -157,8 +157,7 @@ def composite_volume(params: PathtraceLaunchParams, volume_params: VolumeParams)
     depth = params.depth_output[y, x]
     surface_t = wp.float32(1.0e32)
     if depth < MISS_DISTANCE:
-        view_direction = _mul_mat3x3_cm(params.view, direction)
-        surface_t = depth / wp.max(-view_direction[2], 1.0e-5)
+        surface_t = depth / wp.max(_depth_per_distance(params, direction), 1.0e-5)
     rng = _xxhash32(wp.uint32(x), wp.uint32(y), params.frame_index)
     volume = _integrate_volume(params, volume_params, origin, direction, surface_t, _pcg_rand01(rng))
     color = params.color_output[y, x]

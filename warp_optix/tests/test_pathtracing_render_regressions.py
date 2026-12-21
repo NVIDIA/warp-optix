@@ -606,3 +606,85 @@ def test_normal_mapped_metal_reflects_white_environment_at_grazing_angles(scale)
             assert 2 * np.dot(n, view) * n[2] - view[2] > 0.06
     finally:
         api.close()
+
+
+def test_surfaces_beyond_the_sky_depth_are_hit():
+    """65504 is the depth written for sky pixels, not a limit on how far rays reach."""
+    api = _new_gpu_api()
+    try:
+        red = api.create_emissive_material((1, 0, 0), intensity=1.0)
+        api.add_box((-1.0e5, -1.0e5, -2.0e5), (1.0e5, 1.0e5, -1.0e5), red)
+        api.set_camera_look_at((0, 0, 0), (0, 0, -1))
+        api.build_scene()
+        api.set_environment_color((0, 0, 1))
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        rgb = api._viewer._color_buffer.numpy()[..., :3]
+        assert rgb[..., 0].mean() > 0.9  # The sky has no red.
+        assert np.median(api.linear_depth_output.numpy()) == pytest.approx(1.0e5, rel=1.0e-3)
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("count", [1, 8])
+def test_distant_sphere_light_is_reached_by_bsdf_rays(count):
+    """A sun-like sphere 2e5 units away subtends sin(theta) = 1/2, as in the nearby case."""
+    api = _new_gpu_api()
+    try:
+        wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+        api.add_box((-2, -2, -1), (2, 2, 0), wall)
+        api.set_camera_look_at((0, 0, 1), (0, 0, 0), fov=1)
+        api.scene.add_light_sphere((0, 0, 2.0e5), 1.0e5, (1, 1, 1), 1)
+        api.build_scene()
+        api.set_environment_color((0, 0, 0))
+        api.set_ray_budget(direct_light_samples=count, samples_per_frame=32)
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        assert api._viewer._accum_buffer.numpy()[..., :3].mean() == pytest.approx(0.2, rel=0.02)
+    finally:
+        api.close()
+
+
+def test_sphere_light_through_glass_sheet_is_independent_of_light_samples():
+    """BSDF rays through a smooth sheet are weighted against light sampling at the wall, not at the sheet."""
+    means = []
+    for count in (1, 8):
+        api = _new_gpu_api()
+        try:
+            wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+            api.add_box((-2, -2, -1), (2, 2, 0), wall)
+            glass = api.scene.materials.add_glass(ior=1.5)
+            sheet = np.asarray(((-10, -10, 1.5), (10, -10, 1.5), (10, 10, 1.5), (-10, 10, 1.5)), dtype=np.float32)
+            api.create_instance(
+                api.create_mesh(sheet, np.asarray(((0, 1, 2), (0, 2, 3)), np.uint32), material_id=glass)
+            )
+            api.set_camera_look_at((0, 0, 1), (0, 0, 0), fov=1)
+            api.scene.add_light_sphere((0, 0, 3), 1.0, (1, 1, 1), 1)
+            api.build_scene()
+            api.set_environment_color((0, 0, 0))
+            api.set_ray_budget(direct_light_samples=count, samples_per_frame=64)
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            means.append(api._viewer._accum_buffer.numpy()[..., :3].mean())
+        finally:
+            api.close()
+    assert means[0] > 0.01
+    assert means[1] == pytest.approx(means[0], rel=0.02)
+
+
+def test_depth_follows_a_bound_device_camera():
+    api = _new_gpu_api()
+    try:
+        api.add_box((-50, -50, -1), (50, 50, 0), api.create_diffuse_material((0.8,) * 3))
+        api.set_camera_look_at((0, 0, 6), (0, 0, 0))
+        api.build_scene()
+        api.bind_device_camera(
+            wp.array([wp.vec3(0, 0, 10)], dtype=wp.vec3, device="cuda"),
+            wp.array([wp.vec3(0, 0, 0)], dtype=wp.vec3, device="cuda"),
+        )
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        depth = api.linear_depth_output.numpy()
+        assert depth[depth.shape[0] // 2, depth.shape[1] // 2] == pytest.approx(10.0, rel=1.0e-3)
+    finally:
+        api.close()

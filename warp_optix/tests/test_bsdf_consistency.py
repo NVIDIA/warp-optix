@@ -10,7 +10,6 @@ MIS combines light samples (weighted by the evaluated PDF) with BSDF samples
 import numpy as np
 import pytest
 import warp as wp
-
 from warp_optix._src.pathtracing import pathtracing_warp_kernels as pwk
 
 COUNT = 4096
