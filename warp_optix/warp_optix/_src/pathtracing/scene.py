@@ -1663,7 +1663,11 @@ class Scene:
                 and len(opaque) > 0
                 and bool(opaque[np.clip(geometry.material_ids, 0, len(opaque) - 1)].all())
             )
-            geometry_flags = wo.GeometryFlags.DISABLE_ANYHIT if all_opaque else wo.GeometryFlags.NONE
+            # Shadow rays multiply thin-sheet transmittance in any-hit, which is
+            # not idempotent: OptiX may otherwise call any-hit twice per primitive.
+            geometry_flags = (
+                wo.GeometryFlags.DISABLE_ANYHIT if all_opaque else wo.GeometryFlags.REQUIRE_SINGLE_ANYHIT_CALL
+            )
             if geometry.primitive_type == "triangles":
                 build_input = wo.triangles(
                     geometry.d_vertices, geometry.d_indices, flags=geometry_flags, validate=False
