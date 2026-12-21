@@ -965,14 +965,7 @@ def _rotate_y(v: wp.vec3, angle: wp.float32) -> wp.vec3:
 
 
 @wp.func
-def _eval_env_map(params: PathtraceLaunchParams, rd: wp.vec3) -> wp.vec3:
-    """Bilinear HDR env-map lookup (unchanged from before)."""
-    d = _rotate_y(rd, -params.env_rotation)
-    phi = wp.atan2(d[2], d[0])
-    theta = wp.acos(wp.clamp(d[1], -1.0, 1.0))
-    u = (phi + wp.pi) * (0.5 / wp.pi)
-    v = theta / wp.pi
-
+def _env_map_lookup(params: PathtraceLaunchParams, u: float, v: float):
     w = int(params.env_map_width)
     h = int(params.env_map_height)
     if w <= 0 or h <= 0:
@@ -1019,6 +1012,21 @@ def _eval_env_map(params: PathtraceLaunchParams, rd: wp.vec3) -> wp.vec3:
         c[1] * params.env_intensity[1],
         c[2] * params.env_intensity[2],
     )
+
+
+@wp.func
+def _eval_env_map(params: PathtraceLaunchParams, rd: wp.vec3) -> wp.vec3:
+    """Evaluate the environment map along a world-space direction."""
+    if params.env_map_length == wp.uint32(4):
+        texels = params.env_map
+        return wp.cw_mul(wp.vec3(texels[0], texels[1], texels[2]), params.env_intensity)
+    d = _rotate_y(rd, -params.env_rotation)
+    phi = wp.atan2(d[2], d[0])
+    theta = wp.acos(wp.clamp(d[1], -1.0, 1.0))
+    u = (phi + wp.pi) * (0.5 / wp.pi)
+    v = theta / wp.pi
+
+    return _env_map_lookup(params, u, v)
 
 
 @wp.func
@@ -1088,6 +1096,9 @@ def _environment_pdf_for_direction(params: PathtraceLaunchParams, rd: wp.vec3) -
     if params.env_map_length == wp.uint32(0):
         return _sky_sample_pdf(params.sky, rd)
 
+    if params.env_accel_count <= wp.uint32(1):
+        return 1.0 / (4.0 * wp.pi)
+
     d = _rotate_y(rd, -params.env_rotation)
     phi = wp.atan2(d[2], d[0])
     theta = wp.acos(wp.clamp(d[1], -1.0, 1.0))
@@ -1104,18 +1115,7 @@ def _environment_pdf_for_direction(params: PathtraceLaunchParams, rd: wp.vec3) -
     x = wp.min(int(uu * wp.float32(w)), w - 1)
     y = wp.min(int(vv * wp.float32(h)), h - 1)
 
-    if params.env_accel_count > wp.uint32(0):
-        size = int(params.env_accel_count)
-        idx = y * w + x
-        if idx >= 0 and idx < size:
-            accel = params.env_accel
-            return wp.max(accel[idx].pdf, 1.0e-6)
-
-    texels = params.env_map
-    base = (y * w + x) * 4
-    if base + 3 >= int(params.env_map_length):
-        return 1.0 / (4.0 * wp.pi)
-    return wp.max(texels[base + 3], 1.0e-6)
+    return params.env_accel[y * w + x].pdf
 
 
 @wp.func
@@ -1283,7 +1283,7 @@ def _sample_environment_light(
         return s
 
     # Env-map importance sampling path (matches C++ sample_environment_importance).
-    if params.env_accel_count == wp.uint32(0):
+    if params.env_accel_count <= wp.uint32(1):
         z = xi0 * 2.0 - 1.0
         a = xi1 * 2.0 * wp.pi
         r = wp.sqrt(wp.max(1.0 - z * z, 0.0))
@@ -1296,7 +1296,6 @@ def _sample_environment_light(
     w = int(params.env_map_width)
     h = int(params.env_map_height)
     accel = params.env_accel
-    texels = params.env_map
 
     u = xi0 * wp.float32(size)
     idx = wp.min(int(u), size - 1)
@@ -1313,27 +1312,16 @@ def _sample_environment_light(
     px = chosen % w
     py = chosen // w
     uu = (wp.float32(px) + xi2) / wp.float32(w)
-    vv = (wp.float32(py) + wp.clamp(local_y, 0.0, 1.0)) / wp.float32(h)
+    # The alias table uses solid angle. Sample uniformly in cos(theta)
+    # within the selected row and evaluate the same filtered map as misses.
+    step = wp.pi / float(h)
+    y = wp.lerp(wp.cos(float(py) * step), wp.cos(float(py + 1) * step), local_y)
+    st = wp.sqrt(wp.max(0.0, 1.0 - y * y))
     phi = uu * 2.0 * wp.pi - wp.pi
-    theta = vv * wp.pi
-    st = wp.sin(theta)
-
-    local_dir = wp.vec3(wp.cos(phi) * st, wp.cos(theta), wp.sin(phi) * st)
+    local_dir = wp.vec3(wp.cos(phi) * st, y, wp.sin(phi) * st)
     s.direction = wp.normalize(_rotate_y(local_dir, params.env_rotation))
-
-    base = (py * w + px) * 4
-    if base + 2 < int(params.env_map_length):
-        c = wp.vec3(texels[base], texels[base + 1], texels[base + 2])
-        s.radiance = wp.vec3(
-            c[0] * params.env_intensity[0],
-            c[1] * params.env_intensity[1],
-            c[2] * params.env_intensity[2],
-        )
-        s.pdf = wp.max(accel[chosen].pdf, 1.0e-6)
-    else:
-        s.radiance = _sample_environment(params, s.direction)
-        s.pdf = 1.0 / (4.0 * wp.pi)
-
+    s.radiance = _env_map_lookup(params, uu, wp.acos(wp.clamp(y, -1.0, 1.0)) / wp.pi)
+    s.pdf = accel[chosen].pdf
     return s
 
 
@@ -2506,6 +2494,13 @@ def _set_incident_medium_for_hit(hit: ShadedHitData, front_face: wp.uint32) -> S
 
 
 @wp.func
+def _sheet_transmission(material: ShadedHitData, direction: wp.vec3):
+    cosine = wp.abs(wp.dot(material.normal, direction))
+    fresnel = wp.clamp(_ior_fresnel(material.ior2, cosine) * material.specular_scalar, 0.0, 1.0)
+    return material.transmission_color * ((1.0 - material.metallic) * material.transmission * (1.0 - fresnel))
+
+
+@wp.func
 def _straight_through(material: ShadedHitData, event: wp.int32):
     return (
         material.is_thin_walled != 0
@@ -3428,15 +3423,18 @@ def primary_raygen(params: PathtraceLaunchParams):
                 endpoint = sec_direction
             env_color = _payload_get_normal(sec_payload)  # Miss stores sky radiance in registers 1..3.
             env_pdf = _environment_pdf_for_direction(params, sec_direction)
-            mis_weight = _power_heuristic(bsdf_pdf, wp.max(env_pdf, 0.0001) * light_samples)
+            mis_weight = _power_heuristic(bsdf_pdf, env_pdf * light_samples)
             if mis_weight != mis_weight:
                 mis_weight = 0.0
             radiance = radiance + _mul_vec3(sec_throughput, env_color) * mis_weight
             break
 
-        # Complete MIS for the last light sample without shading another surface.
+        # At the depth limit only emission and straight visibility can
+        # contribute. Skip material evaluation for ordinary opaque hits.
         if depth == max_depth:
-            break
+            last = params.compact_materials[int(_payload_get_materialId(sec_payload))]
+            if wp.dot(last.emissive, last.emissive) == 0.0 and (last.transmission <= 0.0 or last.is_thin_walled == 0):
+                break
 
         sec_normal = wp.normalize(_payload_get_normal(sec_payload))
         sec_tangent = _payload_get_tangent(sec_payload)
@@ -3474,6 +3472,20 @@ def primary_raygen(params: PathtraceLaunchParams):
             endpoint = sec_hit_pos
             end_normal = sec_normal
         radiance = radiance + _mul_vec3(sec_throughput, sec_pbr.color)
+
+        if depth == max_depth:
+            # Match the direct shadow ray through smooth thin sheets. This is
+            # visibility along the original ray, not another scattering event.
+            if (
+                sec_pbr.transmission <= 0.0
+                or sec_pbr.is_thin_walled == 0
+                or sec_pbr.roughness > MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS
+            ):
+                break
+            transmission = _sheet_transmission(sec_pbr, sec_direction)
+            sec_throughput = _mul_vec3(sec_throughput, transmission)
+            sec_origin = _offset_ray_for_direction(sec_hit_pos, sec_pbr.Ng, sec_direction)
+            continue
 
         sec_base_color = sec_pbr.diffuse
         sec_specular_color = sec_pbr.specular
@@ -4101,31 +4113,32 @@ def secondary_any_hit(params: PathtraceLaunchParams):
             return
         # Only smooth thin sheets transmit a straight shadow ray. Solid
         # and rough glass are reached through sampled refracted paths.
-        mat = params.compact_materials[alpha_hit.material_id]
-        if alpha_hit.transmission > 0.0 and mat.is_thin_walled != 0 and mat.roughness <= MICROFACET_MIN_ROUGHNESS:
+        if alpha_hit.transmission > 0.0 and params.compact_materials[alpha_hit.material_id].is_thin_walled != 0:
             if params.instance_geometry_types.shape[0] > 0 and params.instance_geometry_types[
                 alpha_hit.inst_id
             ] != wp.uint32(0):
                 geo = _compute_curve_hit_geometry(params, alpha_hit.inst_id, alpha_hit.tri_id)
             else:
                 geo = _compute_hit_geometry(params, alpha_hit.inst_id, alpha_hit.tri_id)
-            cosine = wp.abs(wp.dot(geo.normal, wp.optix_get_world_ray_direction()))
-            fresnel = wp.clamp(_ior_fresnel(mat.ior, cosine) * mat.specular, 0.0, 1.0)
-            tint = mat.transmission_color
-            if tint[0] < 0.0:
-                tint = mat.base_color
-                if mat.base_color_tex_index >= 0:
-                    uv = _apply_uv_transform(
-                        _select_uv(mat.base_color_tex_coord, geo.uv, geo.uv1), mat.base_color_uv_transform
-                    )
-                    texel = _sample_texture_rgba(params, mat.base_color_tex_index, uv, geo.texture_lod)
-                    tint = _mul_vec3(tint, wp.vec3(texel[0], texel[1], texel[2]))
-            glass = ShadowPayload()
-            wp.optix_load_payload(glass)
-            glass.throughput = _mul_vec3(glass.throughput, tint) * (alpha_hit.transmission * (1.0 - fresnel))
-            wp.optix_store_payload(glass)
-            wp.optix_ignore_intersection()
-            return
+            sheet = _evaluate_material_from_payload(
+                params,
+                alpha_hit.material_id,
+                geo.normal,
+                geo.tangent,
+                geo.bitangent_sign,
+                geo.uv,
+                geo.uv1,
+                geo.texture_lod,
+            )
+            if sheet.roughness <= MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS:
+                glass = ShadowPayload()
+                wp.optix_load_payload(glass)
+                glass.throughput = _mul_vec3(
+                    glass.throughput, _sheet_transmission(sheet, wp.optix_get_world_ray_direction())
+                )
+                wp.optix_store_payload(glass)
+                wp.optix_ignore_intersection()
+                return
 
     payload = ShadowPayload()
     wp.optix_load_payload(payload)

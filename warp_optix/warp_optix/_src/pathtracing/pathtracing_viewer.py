@@ -469,11 +469,16 @@ class Renderer:
                     f"[1, {self._pipeline_max_bounces}]; construct the viewer with a "
                     "larger max_bounces value to raise the compiled limit"
                 )
+            if self.max_bounces != value:
+                self._reset_lighting_history()
             self.max_bounces = value
         if direct_light_samples is not None:
             value = int(direct_light_samples)
             if value < 1:
                 raise ValueError("direct_light_samples must be at least 1")
+            # Stored GI paths include MIS weights for the previous sample count.
+            if self.direct_light_samples != value:
+                self._reset_lighting_history()
             self.direct_light_samples = value
         if russian_roulette_start_bounce is not None:
             value = int(russian_roulette_start_bounce)
@@ -571,7 +576,7 @@ class Renderer:
         """
         env_map = EnvironmentMap()
         if env_map.load_from_file(hdr_path, scaling=scaling):
-            self._env_map = env_map
+            self._replace_environment(env_map)
         else:
             logger.warning("Failed to load HDR environment: %s", hdr_path)
 
@@ -583,12 +588,20 @@ class Renderer:
             color: RGB color values
         """
         env_map = EnvironmentMap()
-        if env_map.load_from_color(color):
-            self._env_map = env_map
+        if env_map.load_from_color(color, width=1, height=1):
+            self._replace_environment(env_map)
 
     def clear_environment_map(self):
         """Clear the HDR environment map and use procedural sky only."""
-        self._env_map = None
+        self._replace_environment(None)
+
+    def _replace_environment(self, env_map: EnvironmentMap | None):
+        self._env_map = env_map
+        self._reset_lighting_history()
+
+    def _reset_lighting_history(self):
+        self.frame_index = 0
+        self._denoiser_reset_history = True
 
     @property
     def tonemapped_output(self):

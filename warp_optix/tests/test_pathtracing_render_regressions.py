@@ -4,6 +4,7 @@
 import numpy as np
 import pytest
 import warp as wp
+from warp_optix._src.pathtracing.environment_map import EnvironmentMap
 from warp_optix.pathtracing import PathTracer
 
 pytestmark = [pytest.mark.gpu, pytest.mark.render]
@@ -264,8 +265,8 @@ def test_long_diffuse_paths_preserve_energy_with_roulette():
 def test_window_transmission_and_absorption():
     """Observe a diffuse wall lit from behind the camera through a window."""
 
-    def render(pane):
-        api = PathTracer(96, 64, denoiser="none", enable_set=False, max_bounces=8, samples_per_frame=16)
+    def render(pane, depth=8):
+        api = PathTracer(96, 64, denoiser="none", enable_set=False, max_bounces=depth, samples_per_frame=16)
         try:
             api.initialize()
             wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
@@ -299,6 +300,11 @@ def test_window_transmission_and_absorption():
     sky = render("open")
     thin = render("thin") / sky
     solid = render("solid") / sky
+    # At one bounce both MIS techniques see the same straight path through
+    # the sheet. There is no contribution from internal room reflections.
+    terminal = render("thin", depth=1) / sky
+    assert 0.88 < terminal[2] < 0.95
+    np.testing.assert_allclose(terminal[:2] / terminal[2], (0.25, 0.5), atol=0.01)
     # The blue channel is clear. Neither window should add illumination.
     for transmission in (thin, solid):
         assert 0.88 < transmission[2] < 1.02
@@ -351,5 +357,90 @@ def test_emissive_mirror_counts_emission_once():
         wp.synchronize_stream(api.render_stream)
         rgb = api._viewer._color_buffer.numpy()[..., :3]
         np.testing.assert_allclose(rgb.mean(axis=(0, 1)), emission, rtol=0.01)
+    finally:
+        api.close()
+
+
+def test_environment_sampling_matches_filtered_radiance_and_resets_history():
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device unavailable")
+    api = PathTracer(128, 80, denoiser="none", enable_set=False, restir_gi=True, samples_per_frame=8)
+    try:
+        api.initialize()
+        floor = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+        api.add_box((-20, -1, -20), (20, 0, 20), floor)
+        api.set_camera_look_at((0, 3, 0), (0, 0, 0), up=(0, 0, 1))
+        api.build_scene()
+
+        def measure(count):
+            api.set_ray_budget(direct_light_samples=count)
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            return api._viewer._accum_buffer.numpy()[..., :3].mean()
+
+        api.set_environment_color((1.0, 1.0, 1.0))
+        assert measure(16) == pytest.approx(0.8, rel=0.01)
+        # A bright north row and a black south row give L(theta)=2 up to
+        # pi/4, then 3-4*theta/pi to the horizon under bilinear filtering.
+        # Integrate L(theta)*sin(2*theta) over the upper hemisphere.
+        env = EnvironmentMap()
+        pixels = np.zeros((2, 4, 3), dtype=np.float32)
+        pixels[0] = 2.0
+        assert env.load_from_array(pixels)
+        api._viewer._replace_environment(env)
+        for count in (1, 16):
+            assert measure(count) == pytest.approx(0.8 * (1.5 + 1 / np.pi), rel=0.01)
+
+        api.set_environment_color((0.0, 0.0, 0.0))
+        api.set_ray_budget(samples_per_frame=1)
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        assert not api._viewer._color_buffer.numpy()[..., :3].any()
+    finally:
+        api.close()
+
+
+def test_terminal_ray_collects_mesh_emission():
+    api = _new_gpu_api(width=128, height=96)
+    try:
+        wall = api.create_pbr_material((0.8,) * 3, roughness=1.0, metallic=0.0, specular=0.0)
+        emitter = api.create_emissive_material((1.0, 1.0, 1.0), intensity=1.0)
+        api.add_box((-20, -20, -1), (20, 20, 0), wall)
+        api.add_box((-100, -100, 4), (100, 100, 5), emitter)
+        api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+        api.build_scene()
+        api.set_environment_color((0.0, 0.0, 0.0))
+        api.set_ray_budget(max_bounces=1)
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        assert api._viewer._color_buffer.numpy()[..., :3].mean() == pytest.approx(0.8, rel=0.01)
+    finally:
+        api.close()
+
+
+def test_oblique_ray_through_parallel_glass():
+    """Place an emitter edge where the central ray should land after two refractions."""
+    api = _new_gpu_api(width=128, height=64)
+    try:
+        api.set_backface_culling(True)
+        glass = api.scene.materials.add_gltf_material(
+            metallic=0.0, roughness=0.0, transmission=1.0, ior=1.5, thickness=1.0
+        )
+        api.add_box((-10, -10, 1), (10, 10, 2), glass)
+        # At 45 degrees the ray crosses two units of air and one of glass in Z.
+        edge = 2.0 + np.tan(np.arcsin(np.sin(np.pi / 4) / 1.5))
+        vertices = np.array([(edge, -10, 0), (10, -10, 0), (10, 10, 0), (edge, 10, 0)], dtype=np.float32)
+        emitter = api.create_emissive_material((1, 1, 1))
+        api.create_instance(
+            api.create_mesh(vertices, np.array([(0, 1, 2), (0, 2, 3)], dtype=np.uint32), material_id=emitter)
+        )
+        api.set_camera_look_at((0, 0, 3), (1, 0, 2), fov=8.0)
+        api.build_scene()
+        api.set_environment_color((0, 0, 0))
+        api.set_ray_budget(samples_per_frame=8)
+        api.render_frame()
+        wp.synchronize_stream(api.render_stream)
+        profile = api._viewer._accum_buffer.numpy()[..., 0].mean(axis=0)
+        assert abs(int(np.argmax(profile > 0.5)) - 64) <= 1
     finally:
         api.close()
