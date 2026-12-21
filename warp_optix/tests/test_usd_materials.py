@@ -167,7 +167,10 @@ def test_referenced_mdl_udim_resolves_from_authoring_layer(tmp_path):
     scene = Scene()
     assert scene.load_from_usd(scene_path, apply_stage_units=False, max_texture_memory_bytes=1 << 20)
     assert scene.texture_count == 1
-    np.testing.assert_array_equal(scene._gltf_textures[0][0, 0], (90, 48, 20, 255))
+    # The referenced sRGB tile (160, 120, 80) is stored as linear RGBA16.
+    texture = scene._gltf_textures[0]
+    assert texture.dtype == np.uint16
+    np.testing.assert_array_equal(texture[0, 0], (23038, 12309, 5257, 65535))
 
 
 def test_omniverse_ambient_light_metadata_is_preserved():
