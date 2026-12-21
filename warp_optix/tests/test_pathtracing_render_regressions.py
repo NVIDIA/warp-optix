@@ -336,7 +336,13 @@ def test_direct_light_samples_preserve_energy_and_reduce_noise():
             return np.stack(frames)
 
         one = sample(1)
+        first_pipeline = api.viewer._pipeline
         four = sample(4)
+        assert api.viewer._pipeline is not first_pipeline
+        # Replay the same random sequence after switching back to the cached pipeline.
+        api.viewer.sample_index = 0
+        np.testing.assert_array_equal(sample(1), one)
+        assert api.viewer._pipeline is first_pipeline
         assert four.mean() == pytest.approx(one.mean(), rel=0.03)
         assert four.var(axis=0).mean() < 0.4 * one.var(axis=0).mean()
     finally:
@@ -686,5 +692,36 @@ def test_depth_follows_a_bound_device_camera():
         wp.synchronize_stream(api.render_stream)
         depth = api.linear_depth_output.numpy()
         assert depth[depth.shape[0] // 2, depth.shape[1] // 2] == pytest.approx(10.0, rel=1.0e-3)
+    finally:
+        api.close()
+
+
+@pytest.mark.parametrize("offset", [0.0, 500.0])
+def test_sealed_room_does_not_leak_light_through_wall_seams(offset):
+    """Rays leaving a surface near a corner must not skip the adjacent wall and pass through the seam."""
+    api = PathTracer(width=64, height=48, denoiser="none", max_bounces=4, samples_per_frame=64, enable_set=False)
+    api.initialize()
+    try:
+        wall = api.create_diffuse_material((0.8, 0.8, 0.8))
+        o, w = np.asarray((offset, 0.0, offset)), 0.15
+        # Slabs touch along the room's edges, as in box-built interiors. Backface culling is on.
+        for lo, hi in (
+            ((-2 - w, -w, -2 - w), (2 + w, 0, 2 + w)),
+            ((-2 - w, 3, -2 - w), (2 + w, 3 + w, 2 + w)),
+            ((-2 - w, 0, -2 - w), (-2, 3, 2 + w)),
+            ((2, 0, -2 - w), (2 + w, 3, 2 + w)),
+            ((-2, 0, -2 - w), (2, 3, -2)),
+            ((-2, 0, 2), (2, 3, 2 + w)),
+        ):
+            api.add_box(o + lo, o + hi, wall)
+        # Look into an upper corner where three seams meet.
+        api.set_camera_look_at(o + (0.0, 1.5, 1.5), o + (-2.0, 3.0, -2.0))
+        api.build_scene()
+        api.set_environment_color((1000.0, 1000.0, 1000.0))
+        api.render_frame()
+        color = api.viewer._accum_buffer.numpy()[..., :3]
+        # A fixed 1 mm ray t_min let rays near every edge skip the adjacent wall (mean 0.33, lines of
+        # bright pixels). Only isolated samples exactly on a corner may still slip through float rounding.
+        assert color.mean() < 0.05, color.mean()
     finally:
         api.close()

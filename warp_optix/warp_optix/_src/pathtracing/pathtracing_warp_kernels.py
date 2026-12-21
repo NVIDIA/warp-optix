@@ -1913,7 +1913,8 @@ def _build_tangent_frame(n: wp.vec3) -> wp.mat33:
 def _offset_ray(p: wp.vec3, n: wp.vec3) -> wp.vec3:
     """Matches C++ offsetRay (pbr_common.h line 70)."""
     epsilon = 1.0 / 65536.0
-    magnitude = wp.length(p)
+    # Near the origin the relative offset vanishes, but hit positions still carry absolute error.
+    magnitude = wp.max(wp.length(p), 1.0)
     offset = epsilon * magnitude
     return p + n * offset
 
@@ -1933,7 +1934,7 @@ def _continuation_ray(p: wp.vec3, n: wp.vec3, direction: wp.vec3, through_surfac
         scale = wp.abs(p[0] * n[0]) + wp.abs(p[1] * n[1]) + wp.abs(p[2] * n[2])
         error = wp.max(1.0e-4, (4.0 / 8388608.0) * scale)
         return p, error / wp.max(0.001, wp.abs(wp.dot(n, direction)))
-    return _offset_ray_for_direction(p, n, direction), 0.001
+    return _offset_ray_for_direction(p, n, direction), 0.0
 
 
 # --- computeLobeWeights + findLobe (pbr_common.h lines 528-593) ---
@@ -2666,7 +2667,7 @@ def _shadow_transmittance(
         direction,
         distance,
         shadow,
-        0.001,
+        0.0,
         0.0,
         wp.uint32(255),
         wp.uint32(RayFlags.TERMINATE_ON_FIRST_HIT | RayFlags.DISABLE_CLOSESTHIT) | flags,
@@ -2756,10 +2757,10 @@ def _direct_lighting(
     base_color: wp.vec3,
     specular_color: wp.vec3,
     rng: wp.uint32,
+    count: int,
 ):
     # Each light technique competes with one BSDF ray. Include its sample
     # count in both sides of MIS and average the direct estimates once.
-    count = int(params.direct_light_samples)
     ray_flags = _backface_culling_ray_flag(params)
     total = wp.vec3(0.0)
     for _ in range(count):
@@ -3194,9 +3195,8 @@ def _resample_gi(
 
 # The renderer enables fast math for every program through the pipeline's module options. This avoids the
 # precise sin/cos range reduction, which spills to local memory and uses fp64 instructions.
-@wo.kernel(kind=wo.ProgramKind.RAYGEN)
-@wp.kernel(module="unique")
-def primary_raygen(params: PathtraceLaunchParams):
+@wp.func
+def _trace_paths(params: PathtraceLaunchParams, use_gi: bool, direct_samples: int):
     launch_idx = wp.optix_get_launch_index()
     x = int(launch_idx[0])
     y = int(launch_idx[1])
@@ -3206,7 +3206,6 @@ def primary_raygen(params: PathtraceLaunchParams):
     if x >= width or y >= height:
         return
 
-    use_gi = params.gi_current.shape[0] > 0
     rng = _xxhash32(wp.uint32(x), wp.uint32(y), params.frame_index)
 
     ray_origin = _compute_ray_origin(params)
@@ -3381,7 +3380,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             direction,
             1.0e32,
             payload,
-            0.001,
+            0.0,
             0.0,
             wp.uint32(255),
             ray_flags,
@@ -3505,7 +3504,7 @@ def primary_raygen(params: PathtraceLaunchParams):
     # the environment/DomeLight. AO modulates it and metals have no diffuse
     # lobe in the glTF metallic-roughness model.
     hdr_radiance = _mul_vec3(base_color, params.ambient_light) * ((1.0 - pbr_mat.metallic) * pbr_mat.occlusion)
-    lighting, rng = _direct_lighting(params, hit_pos, pbr_mat, to_eye, base_color, specular_color, rng)
+    lighting, rng = _direct_lighting(params, hit_pos, pbr_mat, to_eye, base_color, specular_color, rng, direct_samples)
     hdr_radiance = hdr_radiance + lighting
 
     if hdr_radiance[0] != hdr_radiance[0] or hdr_radiance[1] != hdr_radiance[1] or hdr_radiance[2] != hdr_radiance[2]:
@@ -3696,7 +3695,7 @@ def primary_raygen(params: PathtraceLaunchParams):
         radiance = radiance + _mul_vec3(sec_throughput, sec_ambient)
 
         sec_lighting, rng = _direct_lighting(
-            params, sec_hit_pos, sec_pbr, sec_to_eye, sec_base_color, sec_specular_color, rng
+            params, sec_hit_pos, sec_pbr, sec_to_eye, sec_base_color, sec_specular_color, rng, direct_samples
         )
         radiance = radiance + _mul_vec3(sec_throughput, sec_lighting)
 
@@ -3848,6 +3847,20 @@ def primary_raygen(params: PathtraceLaunchParams):
     params.diffuse_output[y, x] = aux_diffuse_albedo
     params.specular_output[y, x] = aux_specular_albedo
     params.spec_hit_dist_output[y, x] = aux_spec_hit_dist
+
+
+@wo.kernel(kind=wo.ProgramKind.RAYGEN)
+@wp.kernel(module="unique")
+def primary_raygen(params: PathtraceLaunchParams):
+    _trace_paths(params, params.gi_current.shape[0] > 0, int(params.direct_light_samples))
+
+
+@wo.kernel(kind=wo.ProgramKind.RAYGEN)
+@wp.kernel(module="unique")
+def single_sample_raygen(params: PathtraceLaunchParams):
+    # Keep the GI reservoir and variable-length lighting loop out of the
+    # default program, particularly across OptiX trace continuations.
+    _trace_paths(params, False, 1)
 
 
 @wo.kernel(kind=wo.ProgramKind.MISS)
