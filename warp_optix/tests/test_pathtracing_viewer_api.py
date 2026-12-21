@@ -364,6 +364,9 @@ def test_resize_releases_old_denoiser_before_native_reallocation(monkeypatch):
     viewer.denoiser = "none"
     viewer._optix_denoiser = SimpleNamespace(close=lambda: events.append(("close_denoiser",)))
     viewer._dlss_denoiser = None
+    viewer._converging = False
+    viewer._converge_denoiser = None
+    viewer._converge_dlss = None
     viewer.camera = SimpleNamespace(set_aspect_ratio=lambda width, height: events.append(("aspect", width, height)))
     viewer._tonemapper = SimpleNamespace(resize=lambda width, height: events.append(("tonemap", width, height)))
     viewer._sync_prev_camera_matrices_to_current = lambda: events.append(("camera",))

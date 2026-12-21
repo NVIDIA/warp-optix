@@ -112,9 +112,19 @@ api = PathTracer(denoiser="dlss", restir_gi=True, converge_after=0.5)
 After the camera has been still for `converge_after` seconds, the renderer
 switches to full output resolution and accumulates plain path-traced samples.
 ReSTIR GI is off during this phase because its bias and correlated samples
-would not average away. When DLSS or OptiX is active, OptiX denoises the
-running average. The display keeps the last interactive frame for the first 32
-samples, until the denoised average looks better. Rendering stops after
+would not average away. `converge_denoiser` picks how the samples become an
+image:
+
+- `"dlss"`: DLSS runs at full resolution (DLAA) on frames of 4 samples and
+  builds its own history. This gives the cleanest and sharpest image. Its
+  brightness stays within about 1.5% of the reference.
+- `"optix"`: OptiX denoises the running average of all samples. This converges
+  to the exact image, but low-sample denoising can look blotchy, and glossy
+  surfaces look smeared.
+- `"auto"` (default): DLSS when it is the interactive denoiser, otherwise OptiX.
+
+The display keeps the last interactive frame for the first 32 samples, until
+the reconstruction looks better. Rendering stops after
 `converge_max_samples` (default 4096, 0 for no limit). Moving the camera
 returns to interactive rendering immediately.
 
@@ -128,8 +138,8 @@ the mode and sets the delay. `api.converging` and `api.converged_samples`
 report progress.
 
 With DLSS or OptiX 2x upscaling, converging reallocates the render buffers at
-full resolution, and the first convergence creates a full-resolution OptiX
-denoiser that is kept for later ones. Expect a short pause when converging
+full resolution, and the first convergence creates a full-resolution DLSS or
+OptiX denoiser that is kept for later ones. Expect a short pause when converging
 starts and extra GPU memory for the denoiser.
 
 ## Daylight through windows

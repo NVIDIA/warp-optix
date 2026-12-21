@@ -31,7 +31,13 @@ def _fake_clock(api):
 
 
 @pytest.mark.parametrize(
-    "denoiser", [{"denoiser": "optix", "optix_upscale": True}, {"denoiser": "dlss"}], ids=["optix_2x", "dlss"]
+    "denoiser",
+    [
+        {"denoiser": "optix", "optix_upscale": True},
+        {"denoiser": "dlss"},
+        {"denoiser": "dlss", "converge_denoiser": "optix"},
+    ],
+    ids=["optix_2x", "dlss", "dlss_then_optix"],
 )
 def test_still_camera_converges_at_full_resolution_and_motion_resumes_interactive_rendering(denoiser):
     if denoiser["denoiser"] == "dlss":
@@ -57,6 +63,8 @@ def test_still_camera_converges_at_full_resolution_and_motion_resumes_interactiv
         api.render_frame()
         assert api.converging
         assert api.render_resolution == (64, 48)
+        uses_dlss = denoiser["denoiser"] == "dlss" and denoiser.get("converge_denoiser", "auto") == "auto"
+        assert api.viewer._converge_dlss_active == uses_dlss
         # The display keeps the interactive frame until the denoised accumulation is better.
         np.testing.assert_array_equal(api.get_frame(), interactive_frame)
         assert api.viewer._gi[0].shape[0] == 0  # Converged images use unbiased path tracing.

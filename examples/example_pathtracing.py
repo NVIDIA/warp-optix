@@ -316,6 +316,12 @@ def _parse_args():
         help="Converge a reference image once the camera has been still this long (off by default).",
     )
     parser.add_argument("--converge-max-samples", type=int, default=4096, help="Samples per converged image.")
+    parser.add_argument(
+        "--converge-denoiser",
+        choices=("auto", "dlss", "optix"),
+        default="auto",
+        help="Reconstruction while converging (auto: DLSS if it is the interactive denoiser, else OptiX).",
+    )
     parser.add_argument("--hair-count", type=int, default=4000, help="Number of strands (hairball).")
     parser.add_argument("--arrow-count", type=int, default=1800, help="Number of arrows (arrowball).")
     parser.add_argument("--contact-count", type=int, default=100_000, help="Maximum number of lines (contact_lines).")
@@ -341,6 +347,7 @@ def main():
         restir_gi=args.restir_gi,
         converge_after=args.converge,
         converge_max_samples=args.converge_max_samples,
+        converge_denoiser=args.converge_denoiser,
         **options,
     )
     api.initialize()

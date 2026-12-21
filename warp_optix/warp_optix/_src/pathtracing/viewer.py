@@ -140,6 +140,7 @@ class ViewerBackend:
         restir_gi: bool = False,
         converge_after: float | None = None,
         converge_max_samples: int = 4096,
+        converge_denoiser: str = "auto",
     ):
         try:
             super().__init__()
@@ -203,6 +204,7 @@ class ViewerBackend:
             restir_gi=restir_gi,
             converge_after=converge_after,
             converge_max_samples=converge_max_samples,
+            converge_denoiser=converge_denoiser,
             direct_light_samples=direct_light_samples,
             enable_texture_mipmaps=enable_texture_mipmaps,
             backface_culling=backface_culling,

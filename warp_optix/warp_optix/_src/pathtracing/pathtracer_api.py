@@ -72,6 +72,7 @@ class PathTracer:
         restir_gi: bool = False,
         converge_after: float | None = None,
         converge_max_samples: int = 4096,
+        converge_denoiser: str = "auto",
     ):
         self.width = int(width)
         self.height = int(height)
@@ -87,6 +88,7 @@ class PathTracer:
             restir_gi=restir_gi,
             converge_after=converge_after,
             converge_max_samples=converge_max_samples,
+            converge_denoiser=converge_denoiser,
             direct_light_samples=direct_light_samples,
             russian_roulette_start_bounce=russian_roulette_start_bounce,
             enable_texture_mipmaps=enable_texture_mipmaps,
@@ -180,8 +182,9 @@ class PathTracer:
         """Seconds of a still camera before progressive convergence starts, or None when disabled.
 
         While converging, frames render at full resolution with plain path tracing
-        (no ReSTIR GI), accumulate, and are denoised with OptiX when a denoiser is
-        active. Only camera changes are detected: keep the scene static or call
+        (no ReSTIR GI). ``converge_denoiser`` picks the reconstruction: DLSS at full
+        resolution on frames of several samples, or OptiX on the running average.
+        Only camera changes are detected: keep the scene static or call
         :meth:`reset_convergence` after changing it.
         """
         return self._viewer.converge_after

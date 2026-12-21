@@ -72,6 +72,10 @@ class _CameraMatrices:
 
 # Samples a denoised accumulation needs before it looks better than DLSS or temporal OptiX output.
 _CONVERGE_REVEAL_SAMPLES = 32
+# DLSS converges on frames of several samples: single samples are noisy enough that it loses about 6% of
+# the light, four keep it within about 1.5% of the reference.
+_CONVERGE_DLSS_SAMPLES_PER_FRAME = 4
+_CONVERGE_DENOISERS = ("auto", "dlss", "optix")
 
 
 @wp.kernel
@@ -183,6 +187,7 @@ class Renderer:
         restir_gi: bool = False,
         converge_after: float | None = None,
         converge_max_samples: int = 4096,
+        converge_denoiser: str = "auto",
     ):
         """
         Initialize the path tracing viewer.
@@ -191,12 +196,16 @@ class Renderer:
             width: Render width
             height: Render height
             converge_after: Opt-in progressive convergence. Once the camera has been
-                still for this many seconds, render at full resolution, accumulate
-                samples, and denoise the accumulation with OptiX. ``None`` disables it.
+                still for this many seconds, render at full resolution without ReSTIR GI
+                and refine the image until ``converge_max_samples``. ``None`` disables it.
                 The scene must stay static meanwhile; call
                 :meth:`reset_convergence` after changing it.
             converge_max_samples: Stop path tracing once this many samples have
-                accumulated (0 for no limit).
+                been rendered while converging (0 for no limit).
+            converge_denoiser: ``"dlss"`` runs DLSS at full resolution (DLAA) on frames
+                of several samples, which looks cleanest. ``"optix"`` averages all samples
+                and denoises the average with OptiX, which converges to the exact image.
+                ``"auto"`` uses DLSS when it is the interactive denoiser, otherwise OptiX.
         """
         self.width = width
         self.height = height
@@ -208,8 +217,14 @@ class Renderer:
         self.restir_gi = restir_gi
         self.converge_after = None if converge_after is None else max(0.0, float(converge_after))
         self.converge_max_samples = max(0, int(converge_max_samples))
+        if converge_denoiser not in _CONVERGE_DENOISERS:
+            raise ValueError(f"converge_denoiser must be one of {_CONVERGE_DENOISERS}")
+        self.converge_denoiser = converge_denoiser
         self._converging = False
         self._converge_denoiser = None
+        self._converge_dlss = None
+        self._converge_dlss_active = False
+        self._converge_dlss_failed = False
         self._converge_guides = None
         self._converge_output = None
         self._still_camera_key = None
@@ -396,16 +411,25 @@ class Renderer:
             self._optix_denoiser.close()
             self._optix_denoiser = None
 
-    def _destroy_denoisers(self):
-        if getattr(self, "_converging", False):
+    def _release_convergence(self):
+        """End convergence and close the denoisers created for it."""
+        if self._converging:
             self._converging = False
             # A same-size reinitialization would not reallocate the disabled reservoirs.
             self._create_gi_buffers()
         self._converge_guides = None
         self._converge_output = None
-        if getattr(self, "_converge_denoiser", None) is not None:
+        if self._converge_denoiser is not None:
             self._converge_denoiser.close()
         self._converge_denoiser = None
+        if self._converge_dlss is not None and self._converge_dlss is not self._dlss_denoiser:
+            self._converge_dlss.close()
+        self._converge_dlss = None
+        self._converge_dlss_active = False
+        self._converge_dlss_failed = False
+
+    def _destroy_denoisers(self):
+        self._release_convergence()
         self._destroy_optix_denoiser()
         if self._dlss_denoiser is not None:
             self._dlss_denoiser.close()
@@ -465,9 +489,7 @@ class Renderer:
 
     def _init_dlss_denoiser(self):
         """Create the DLSS Ray Reconstruction backend for an explicit 'dlss' selection."""
-        requirements = dlss_rr_requirements(self._render_stream.device)
-        if not requirements["supported"]:
-            raise RuntimeError(f"DLSS Ray Reconstruction unavailable: {requirements['reason']}")
+        self._init_dlss_requirements()
         self._dlss_denoiser = DlssDenoiser(
             output_size=(self.width, self.height),
             quality=self.dlss_quality,
@@ -967,7 +989,9 @@ class Renderer:
         if self.use_halton_jitter and (self._converging or self._optix_denoiser is None):
             # DLSS is told one jitter per frame, so every sample of a frame shares it.
             jitter_index = frame_index
-            if self._dlss_denoiser is not None and not self._converging:
+            if self._converge_dlss_active:
+                jitter_index = self.frame_index
+            elif self._dlss_denoiser is not None and not self._converging:
                 jitter_index = self.sample_index // self.samples_per_frame
             self._last_jitter = (self._halton(jitter_index, 2) - 0.5, self._halton(jitter_index, 3) - 0.5)
         else:
@@ -1209,7 +1233,7 @@ class Renderer:
                     device="cuda",
                     stream=self._render_stream,
                 )
-                if self._converging:
+                if self._converge_guides is not None:
                     # Average the guides too, so they match the antialiased color.
                     for sample, accum in zip(
                         (self._normal_roughness_buffer, self._diffuse_buffer), self._converge_guides, strict=True
@@ -1378,10 +1402,12 @@ class Renderer:
         self._converging = True
         self._set_render_resolution(self.width, self.height)
         self._create_gi_buffers()
-        shape = (self._render_height, self._render_width)
-        self._converge_guides = tuple(wp.zeros(shape, dtype=wp.vec4, device="cuda") for _ in range(2))
         self._converge_output = None
-        if self._temporal_denoiser is not None and self._converge_denoiser is None:
+        self._converge_dlss_active = self._use_converge_dlss()
+        if not self._converge_dlss_active:
+            shape = (self._render_height, self._render_width)
+            self._converge_guides = tuple(wp.zeros(shape, dtype=wp.vec4, device="cuda") for _ in range(2))
+        if not self._converge_dlss_active and self._temporal_denoiser is not None and self._converge_denoiser is None:
             interactive = self._optix_denoiser
             if interactive is None or (interactive.width, interactive.height) != (self.width, self.height):
                 try:
@@ -1392,10 +1418,39 @@ class Renderer:
         self.frame_index = 0
         self._denoiser_reset_history = False
 
+    def _use_converge_dlss(self) -> bool:
+        """Select DLSS for convergence and make sure a full-resolution instance exists."""
+        if self._temporal_denoiser is None:
+            return False
+        wanted = self.converge_denoiser
+        if wanted == "optix" or (wanted == "auto" and self._dlss_denoiser is None) or self._converge_dlss_failed:
+            return False
+        if self._converge_dlss is None:
+            interactive = self._dlss_denoiser
+            if interactive is not None and (interactive.width, interactive.height) == (self.width, self.height):
+                self._converge_dlss = interactive
+            else:
+                try:
+                    self._init_dlss_requirements()
+                    self._converge_dlss = DlssDenoiser(
+                        output_size=(self.width, self.height), quality="dlaa", stream=self._render_stream
+                    )
+                except Exception as exc:
+                    logger.warning("Converging with OptiX: DLSS at full resolution is unavailable: %s", exc)
+                    self._converge_dlss_failed = True
+                    return False
+        return True
+
+    def _init_dlss_requirements(self):
+        requirements = dlss_rr_requirements(self._render_stream.device)
+        if not requirements["supported"]:
+            raise RuntimeError(f"DLSS Ray Reconstruction unavailable: {requirements['reason']}")
+
     def _stop_converging(self):
         if not self._converging:
             return
         self._converging = False
+        self._converge_dlss_active = False
         self._converge_guides = None
         self._converge_output = None
         self._set_render_resolution(*self._interactive_render_size())
@@ -1406,25 +1461,61 @@ class Renderer:
         self._denoiser_reset_history = True
         self._sync_prev_camera_matrices_to_current()
 
-    def _render_converging(self, camera: _CameraMatrices):
-        """Accumulate full-resolution samples and denoise the running average with OptiX."""
-        samples = self.samples_per_frame
+    def _converge_reveal_samples(self) -> int:
+        reveal = _CONVERGE_REVEAL_SAMPLES
         if self.converge_max_samples:
-            samples = min(samples, self.converge_max_samples - self.sample_index)
-        if samples > 0 or self._converge_output is None:
-            self._prev_mvp = camera.view_proj
-            self._update_instance_transform_buffers()
-            frame = self._launch_samples(max(1, samples), True, camera=camera)
-            self._snapshot_instance_transforms()
-            self.sample_index += max(1, samples)
+            reveal = min(reveal, self.converge_max_samples)
+        return reveal
+
+    def _render_converging(self, camera: _CameraMatrices):
+        if self._converge_dlss_active:
+            self._render_converging_dlss(camera)
+        else:
+            self._render_converging_average(camera)
+
+    def _remaining_converge_samples(self, samples: int) -> int:
+        if self.converge_max_samples:
+            return min(samples, self.converge_max_samples - self.sample_index)
+        return samples
+
+    def _launch_converge_samples(self, samples: int, accumulate: bool, camera: _CameraMatrices) -> wp.array:
+        self._prev_mvp = camera.view_proj
+        self._update_instance_transform_buffers()
+        frame = self._launch_samples(samples, accumulate, camera=camera)
+        self._snapshot_instance_transforms()
+        return frame
+
+    def _render_converging_dlss(self, camera: _CameraMatrices):
+        """Feed full-resolution DLSS frames of several samples; it accumulates history itself."""
+        samples = self._remaining_converge_samples(max(self.samples_per_frame, _CONVERGE_DLSS_SAMPLES_PER_FRAME))
+        if samples > 0:
+            frame = self._launch_converge_samples(samples, False, camera)
+            output = self._converge_dlss.apply(
+                self._denoiser_inputs(frame),
+                view_matrix=np.asarray(camera.view, dtype=np.float32).reshape(4, 4),
+                projection_matrix=np.asarray(camera.proj, dtype=np.float32).reshape(4, 4),
+                jitter=(-self._last_jitter[0], -self._last_jitter[1]),
+                reset=self.sample_index == 0,
+            )
+            self.sample_index += samples
+            self.frame_index += 1
+            if self.sample_index < self._converge_reveal_samples():
+                # Fresh DLSS history looks worse than the interactive frame it replaces.
+                return
+            self._converge_output = output
+        self._process_output(self._converge_output, resize_final_to_render=False)
+
+    def _render_converging_average(self, camera: _CameraMatrices):
+        """Accumulate full-resolution samples and denoise the running average with OptiX."""
+        samples = self._remaining_converge_samples(self.samples_per_frame)
+        if samples > 0:
+            frame = self._launch_converge_samples(samples, True, camera)
+            self.sample_index += samples
             denoiser = self._converge_denoiser
             if denoiser is None and self._optix_denoiser is not None and self._optix_denoiser.width == self.width:
                 denoiser = self._optix_denoiser
             if denoiser is not None:
-                reveal = _CONVERGE_REVEAL_SAMPLES
-                if self.converge_max_samples:
-                    reveal = min(reveal, self.converge_max_samples)
-                if self.sample_index < reveal:
+                if self.sample_index < self._converge_reveal_samples():
                     # A few denoised samples look worse than the interactive reconstruction they
                     # replace, so the display keeps the last interactive frame until then.
                     return
