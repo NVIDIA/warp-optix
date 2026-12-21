@@ -39,6 +39,7 @@ uv run python examples/example_pathtracing.py --scene contact_lines   # 100k Ope
 uv run python examples/example_pathtracing.py --scene glass_chess     # glass and gold pieces
 uv run python examples/example_pathtracing.py --scene glass_of_water  # downloaded on first use (CC0)
 uv run python examples/example_pathtracing.py --scene breakfast_room  # downloaded on first use (CC BY 3.0)
+uv run python examples/example_pathtracing.py --scene ajar_door --denoiser dlss --restir-gi --converge 0.5  # light from a hidden lamp after many bounces; converges when still
 uv run python examples/example_pathtracing.py --gltf scene.glb        # or --usd scene.usd
 ```
 
