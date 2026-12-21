@@ -2066,11 +2066,19 @@ def _bsdf_evaluate(
         result.pdf = result.pdf * g1
         result.bsdf_glossy = wp.vec3(bsdf * sheen_color[0], bsdf * sheen_color[1], bsdf * sheen_color[2])
     elif lobe == LOBE_SPECULAR_REFLECTION or lobe == LOBE_METAL_REFLECTION or lobe == LOBE_CLEARCOAT_REFLECTION:
+        # The sampler never reflects below the geometric surface.
+        if wp.dot(to_light, mat_Ng) <= 0.0:
+            return result
         N = normal
+        T = mat_T
+        B = mat_B
         alpha = wp.max(roughness, MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS)
         tint = base_color if lobe == LOBE_METAL_REFLECTION else specular_color
         if lobe == LOBE_CLEARCOAT_REFLECTION:
+            # Use the frame the sampler builds around the clearcoat normal.
             N = mat_Nc
+            B = wp.normalize(wp.cross(N, T))
+            T = wp.cross(B, N)
             cc_r = wp.max(clearcoat_roughness, 0.001)
             alpha = cc_r * cc_r
             tint = wp.vec3(1.0, 1.0, 1.0)
@@ -2086,16 +2094,16 @@ def _bsdf_evaluate(
 
         inv_alpha = 1.0 / alpha
 
-        h0x = wp.dot(mat_T, h)
-        h0y = wp.dot(mat_B, h)
+        h0x = wp.dot(T, h)
+        h0y = wp.dot(B, h)
         h0z = nh
 
         D = _hvd_ggx_eval(inv_alpha, h0x, h0y, h0z)
 
-        k1x = wp.dot(mat_T, to_eye)
-        k1y = wp.dot(mat_B, to_eye)
-        k2x = wp.dot(mat_T, to_light)
-        k2y = wp.dot(mat_B, to_light)
+        k1x = wp.dot(T, to_eye)
+        k1y = wp.dot(B, to_eye)
+        k2x = wp.dot(T, to_light)
+        k2y = wp.dot(B, to_light)
 
         G1 = _smith_shadow_or_mask(k1x, k1y, nk1, alpha)
         G2 = _smith_shadow_or_mask(k2x, k2y, nk2, alpha)
@@ -2114,17 +2122,27 @@ def _bsdf_evaluate(
         nk1 = wp.abs(wp.dot(to_eye, N))
         nk2 = wp.abs(wp.dot(to_light, N))
         backside = wp.dot(to_light, mat_Ng) < 0.0
+        # A thin sheet's sampler only transmits (reflect, then flip).
+        if is_thin_walled != 0 and not backside:
+            return result
 
-        # C++ compute_half_vector: thin-walled uses reflect-flip half-vector
-        if is_thin_walled != 0:
-            h = wp.normalize(to_eye + (N * (nk2 + nk2) + to_light))
+        # C++ compute_half_vector: the transmission half-vector applies only
+        # below the surface. Total internal reflection uses the reflection one.
+        if not backside:
+            h = wp.normalize(to_eye + to_light)
+            k2h = wp.dot(to_light, h)
+        elif is_thin_walled != 0:
+            # Mirror the light above the surface, as the sampler does.
+            mirrored = N * (nk2 + nk2) + to_light
+            h = wp.normalize(to_eye + mirrored)
+            k2h = wp.dot(wp.normalize(mirrored), h)
         else:
             h = wp.normalize(to_light * ior2 + to_eye * ior1)
             if ior2 > ior1:
                 h = -h
+            k2h = -wp.dot(to_light, h)
         nh = wp.dot(N, h)
         k1h = wp.dot(to_eye, h)
-        k2h = wp.dot(to_light, h) * (-1.0 if backside else 1.0)
         if nk1 <= 0.0 or nh <= 0.0 or k1h < 0.0 or k2h < 0.0:
             return result
 
