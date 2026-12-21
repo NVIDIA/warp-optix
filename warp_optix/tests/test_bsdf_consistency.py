@@ -18,6 +18,7 @@ COUNT = 4096
 @wp.kernel(enable_backward=False)
 def _sample_then_evaluate(
     to_eye: wp.vec3,
+    tilt: float,
     nc: wp.vec3,
     roughness: float,
     metallic: float,
@@ -37,12 +38,14 @@ def _sample_then_evaluate(
     xi0 = wp.randf(state)
     xi1 = wp.randf(state)
     xi2 = wp.randf(state)
-    n = wp.vec3(0.0, 0.0, 1.0)
-    t = wp.vec3(1.0, 0.0, 0.0)
+    # The shading normal may be tilted away from the geometric normal Ng = +z.
+    ng = wp.vec3(0.0, 0.0, 1.0)
+    n = wp.vec3(wp.sin(tilt), 0.0, wp.cos(tilt))
+    t = wp.vec3(wp.cos(tilt), 0.0, -wp.sin(tilt))
     b = wp.vec3(0.0, 1.0, 0.0)
     white = wp.vec3(1.0)
     s = pwk._bsdf_sample(
-        to_eye, n, n, nc, t, b, white, white, white, roughness, metallic, 1.0, 0.0, wp.vec3(0.0),
+        to_eye, n, ng, nc, t, b, white, white, white, roughness, metallic, 1.0, 0.0, wp.vec3(0.0),
         ior1, ior2, transmission, 0.0, white, clearcoat, roughness, thin, xi0, xi1, xi2,
     )  # fmt: skip
     event[i] = s.event_type
@@ -50,7 +53,7 @@ def _sample_then_evaluate(
     if s.event_type == pwk.BSDF_EVENT_ABSORB:
         return
     e = pwk._bsdf_evaluate(
-        to_eye, s.direction, n, n, nc, t, b, white, white, white, roughness, metallic, 1.0, 0.0, wp.vec3(0.0),
+        to_eye, s.direction, n, ng, nc, t, b, white, white, white, roughness, metallic, 1.0, 0.0, wp.vec3(0.0),
         ior1, ior2, transmission, 0.0, white, clearcoat, roughness, thin, xi2,
     )  # fmt: skip
     evaluated_pdf[i] = e.pdf
@@ -70,6 +73,8 @@ CASES = {
     "solid_glass_outside": dict(to_eye=(0.3, 0.2, 0.9), roughness=0.3, ior1=1.0, ior2=1.5, transmission=1.0),
     "rough_thin_sheet": dict(to_eye=(0.0, 0.0, 1.0), roughness=0.5, ior1=1.0, ior2=1.5, transmission=1.0, thin=1),
     "rough_thin_sheet_grazing": dict(to_eye=(0.9, 0.0, 0.3), roughness=0.5, ior1=1.0, ior2=1.5, transmission=1.0, thin=1),
+    # A normal-mapped sheet: transmitted directions can lie below Ng but above the shading normal.
+    "rough_thin_sheet_tilted": dict(to_eye=(0.3, 0.1, 0.95), roughness=0.7, ior1=1.0, ior2=1.5, transmission=1.0, thin=1, tilt=0.33),
     "metal": dict(to_eye=(0.5, 0.3, 0.8), roughness=0.4, metallic=1.0),
     "tilted_clearcoat": dict(to_eye=(0.2, 0.1, 0.95), roughness=0.2, clearcoat=1.0, nc=(np.sin(0.35), 0.0, np.cos(0.35))),
 }  # fmt: skip
@@ -80,7 +85,16 @@ CASES = {
 def test_sampled_and_evaluated_bsdf_agree(case):
     if not wp.is_cuda_available():
         pytest.skip("requires CUDA")
-    c = {"metallic": 0.0, "ior1": 1.0, "ior2": 1.5, "transmission": 0.0, "clearcoat": 0.0, "thin": 0, "nc": (0, 0, 1)}
+    c = {
+        "metallic": 0.0,
+        "ior1": 1.0,
+        "ior2": 1.5,
+        "transmission": 0.0,
+        "clearcoat": 0.0,
+        "thin": 0,
+        "nc": (0, 0, 1),
+        "tilt": 0.0,
+    }
     c.update(CASES[case])
     outputs = [wp.zeros(COUNT, dtype=float), wp.zeros(COUNT, dtype=float), wp.zeros(COUNT, dtype=wp.vec2)]
     events = wp.zeros(COUNT, dtype=int)
@@ -89,6 +103,7 @@ def test_sampled_and_evaluated_bsdf_agree(case):
         dim=COUNT,
         inputs=[
             wp.vec3(*_normalize(c["to_eye"])),
+            c["tilt"],
             wp.vec3(*_normalize(c["nc"])),
             c["roughness"],
             c["metallic"],

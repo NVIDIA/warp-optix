@@ -2210,8 +2210,9 @@ def _bsdf_evaluate(
             h = wp.normalize(to_eye + to_light)
             k2h = wp.dot(to_light, h)
         elif is_thin_walled != 0:
-            # Mirror the light above the surface, as the sampler does.
-            mirrored = N * (nk2 + nk2) + to_light
+            # Mirror the light across the shading plane, as the sampler does.
+            # A bent shading normal can leave to_light above N, so do not use |dot|.
+            mirrored = to_light - N * (2.0 * wp.dot(to_light, N))
             h = wp.normalize(to_eye + mirrored)
             k2h = wp.dot(wp.normalize(mirrored), h)
         else:
