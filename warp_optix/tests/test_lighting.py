@@ -40,6 +40,7 @@ def _evaluate_interpolated_tangent_frame(
         wp.vec2(0.0),
         wp.vec2(0.0),
         0.0,
+        wp.vec3(0.0, 1.0, 0.0),
     )
     output[index] = wp.vec4(wp.length(hit.T), wp.length(hit.B), wp.dot(hit.T, hit.B), wp.dot(hit.normal, hit.B))
     orientation[index] = wp.dot(hit.B, wp.cross(hit.normal, hit.T))
@@ -207,8 +208,8 @@ def _trace_authored_lamp_light(params: PathtraceLaunchParams, output: wp.array(d
 
 @wp.kernel
 def _filter_wool_normal_roughness(output: wp.array(dtype=wp.float32)):
-    output[0] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.0, 0.0, 1.0))
-    output[1] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.1, 0.0, 0.7))
+    output[0] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.0, 0.0, 1.0), wp.vec2(1.0, 1.0))
+    output[1] = _filter_roughness_for_normal_map(0.04, wp.vec3(0.1, 0.0, 0.7), wp.vec2(1.0, 1.0))
 
 
 @wp.kernel

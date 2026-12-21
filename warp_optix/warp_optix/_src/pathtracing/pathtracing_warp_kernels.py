@@ -2726,11 +2726,36 @@ def _direct_lighting(
 
 
 @wp.func
-def _filter_roughness_for_normal_map(microfacet_roughness: wp.float32, tangent_normal: wp.vec3) -> wp.float32:
+def _filter_roughness_for_normal_map(
+    microfacet_roughness: wp.float32, tangent_normal: wp.vec3, scale: wp.vec2
+) -> wp.float32:
     """Broaden the GGX lobe by unresolved tangent-normal variance."""
     normal_length = wp.clamp(wp.length(tangent_normal), 0.0, 1.0)
-    variance = 1.0 - normal_length
+    # Measure length before scaling the slopes. For isotropic detail,
+    # the mean squared XY scale multiplies the unresolved variance.
+    variance = (1.0 - normal_length) * (0.5 * wp.dot(scale, scale))
     return wp.clamp(microfacet_roughness + variance, 0.0, 1.0)
+
+
+@wp.func
+def _valid_reflection_normal(n: wp.vec3, ng: wp.vec3, view: wp.vec3):
+    """Tilt a mapped normal toward Ng just enough to keep the reflection above the surface."""
+    g = wp.dot(ng, view)
+    z = wp.dot(n, ng)
+    if z <= 0.0 or g <= 0.0:
+        return ng
+    v = wp.dot(n, view)
+    # Leave a small angular margin for the glossy lobe, tapering at grazing incidence.
+    margin = wp.min(0.07, 0.65 * g)
+    reflected = 2.0 * v * z - g
+    if reflected >= margin:
+        return n
+    # Solve dot(reflect(-view, normalize(n + k*ng)), ng) = margin.
+    # The constant term is negative, so only one root is positive.
+    a = g - margin
+    b = v - margin * z
+    k = (wp.sqrt(b * b + a * (margin - reflected)) - b) / a
+    return wp.normalize(n + k * ng)
 
 
 @wp.func
@@ -2743,6 +2768,7 @@ def _evaluate_material_from_payload(
     uv: wp.vec2,
     uv1: wp.vec2,
     texture_lod: wp.float32,
+    view: wp.vec3,
 ) -> ShadedHitData:
     """Evaluate PBR material from geometry payload data (matches C++ evaluate_pbr_from_payload 1:1)."""
     out = _make_invalid_shaded_hit()
@@ -2874,13 +2900,15 @@ def _evaluate_material_from_payload(
     if mat.normal_tex_index >= 0:
         n_tex = _sample_texture_rgba(params, mat.normal_tex_index, uv_n, texture_lod)
         n_tan = wp.vec3(n_tex[0] * 2.0 - 1.0, n_tex[1] * 2.0 - 1.0, n_tex[2] * 2.0 - 1.0)
+        roughness_sq = _filter_roughness_for_normal_map(roughness_sq, n_tan, mat.normal_scale)
         n_tan = wp.vec3(
             n_tan[0] * mat.normal_scale[0],
             n_tan[1] * mat.normal_scale[1],
             n_tan[2],
         )
-        roughness_sq = _filter_roughness_for_normal_map(roughness_sq, n_tan)
         n = wp.normalize(t * n_tan[0] + b * n_tan[1] + n * n_tan[2])
+        if transmission == 0.0 and (metallic > 0.0 or specular_scalar > 0.0):
+            n = _valid_reflection_normal(n, ng, view)
         needs_tangent_update = wp.bool(True)
 
     # C++ lines 176-184: apply clearcoat normal map
@@ -2897,9 +2925,10 @@ def _evaluate_material_from_payload(
     # C++ lines 185-191: re-orthogonalize tangent frame after normal map
     if needs_tangent_update:
         b_new = wp.cross(n, t)
-        bsign_new = wp.sign(wp.dot(b, b_new))
-        b = b_new * bsign_new
-        t = wp.cross(b, n) * bsign_new
+        if wp.dot(b_new, b_new) < 1.0e-12:
+            b_new = wp.cross(n, ng)
+        b = wp.normalize(b_new) * bs
+        t = wp.cross(b, n) * bs
 
     # C++ lines 192-199: apply emissive texture
     if params.emissive_material_intensity > 0.0 and mat.emissive_tex_index >= 0:
@@ -3145,6 +3174,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             hit_uv,
             hit_uv1,
             hit_barycentrics[0],
+            -direction,
         )
         pbr = _set_incident_medium_for_hit(pbr, _payload_get_front_face(payload))
 
@@ -3502,6 +3532,7 @@ def primary_raygen(params: PathtraceLaunchParams):
             sec_uv,
             sec_uv1,
             _payload_get_barycentrics(sec_payload)[0],
+            -sec_direction,
         )
         sec_pbr = _set_incident_medium_for_hit(sec_pbr, _payload_get_front_face(sec_payload))
 
@@ -4182,6 +4213,7 @@ def secondary_any_hit(params: PathtraceLaunchParams):
                 geo.uv,
                 geo.uv1,
                 geo.texture_lod,
+                -wp.optix_get_world_ray_direction(),
             )
             if sheet.roughness <= MICROFACET_MIN_ROUGHNESS * MICROFACET_MIN_ROUGHNESS:
                 glass = ShadowPayload()

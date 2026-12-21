@@ -574,3 +574,35 @@ def test_solid_glass_absorption_at_small_scales(offset, thickness):
         np.testing.assert_allclose(rgb, expected, atol=0.01)
     finally:
         api.close()
+
+
+@pytest.mark.parametrize("scale", [0.0, 0.5, 1.0])
+def test_normal_mapped_metal_reflects_white_environment_at_grazing_angles(scale):
+    api = _new_gpu_api()
+    try:
+        # The mapped normal tilts away from the grazing camera. At normal
+        # incidence its reflection is valid and the map should be preserved.
+        api.scene.set_gltf_textures([np.full((2, 2, 4), (62, 128, 238, 255), dtype=np.uint8)])
+        metal = api.scene.materials.add_gltf_material(
+            metallic=1.0, roughness=0.1, normal_texture={"index": 0, "scale": scale}
+        )
+        api.add_box((-10, -10, -1), (10, 10, 0), metal)
+        api.build_scene()
+        api.set_environment_color((1.0,) * 3)
+        api.set_ray_budget(samples_per_frame=16)
+        for x in (0.0, 5.0):
+            api.set_camera_look_at((x, 0, 1), (0, 0, 0), fov=1)
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            rgb = api._viewer._accum_buffer.numpy()[..., :3]
+            assert rgb.mean() == pytest.approx(1.0, abs=0.025)
+            guide = api._viewer._normal_roughness_buffer.numpy()[24, 32]
+            assert guide[3] == pytest.approx(0.1, abs=0.001)
+            n = guide[:3]
+            if x == 0.0:
+                mapped = np.array([-131 * scale, scale, 221])
+                np.testing.assert_allclose(n, mapped / np.linalg.norm(mapped), atol=0.002)
+            view = np.array([x, 0, 1]) / np.hypot(x, 1)
+            assert 2 * np.dot(n, view) * n[2] - view[2] > 0.06
+    finally:
+        api.close()
