@@ -2834,14 +2834,16 @@ def _resample_gi(
     if not params.gi_history or (params.gi_decorrelate and _rand01_from_seed(seed, wp.uint32(91)) < 0.5):
         return incoming
     total = _sky_rgb_luminance(incoming)
+    # Spread shared paths over a wider area for RR to avoid locally correlated noise.
+    radius = 16.0 if params.gi_decorrelate else 6.0
     shift = _hash_u32(params.frame_index)
     for i in range(3):
         # Camera and object vectors are current-to-previous in render pixels.
         dx = float(0.0)
         dy = float(0.0)
         if i > 0:
-            dx = 12.0 * _rand01_from_seed(shift, wp.uint32(2 * i)) - 6.0
-            dy = 12.0 * _rand01_from_seed(shift, wp.uint32(2 * i + 1)) - 6.0
+            dx = 2.0 * radius * _rand01_from_seed(shift, wp.uint32(2 * i)) - radius
+            dy = 2.0 * radius * _rand01_from_seed(shift, wp.uint32(2 * i + 1)) - radius
         u = x + int(wp.floor(motion[0] + dx + 0.5))
         v = y + int(wp.floor(motion[1] + dy + 0.5))
         if u < 0 or v < 0 or u >= int(params.width) or v >= int(params.height):
@@ -3338,7 +3340,7 @@ def primary_raygen(params: PathtraceLaunchParams):
         # Cosine sampling cancels cosine/pi. Apply the receiver albedo after resampling.
         sec_throughput = wp.vec3(1.0)
         radiance = wp.vec3(0.0)
-    while depth < max_depth:
+    while depth <= max_depth:
         if bsdf_absorbed:
             break
 
@@ -3379,6 +3381,10 @@ def primary_raygen(params: PathtraceLaunchParams):
             if mis_weight != mis_weight:
                 mis_weight = 0.0
             radiance = radiance + _mul_vec3(sec_throughput, env_color) * mis_weight
+            break
+
+        # Complete MIS for the last light sample without shading another surface.
+        if depth == max_depth:
             break
 
         sec_normal = wp.normalize(_payload_get_normal(sec_payload))
@@ -3543,7 +3549,10 @@ def primary_raygen(params: PathtraceLaunchParams):
         # Russian roulette.
         if depth >= int(params.russian_roulette_start_bounce) and not completed_thick_exit:
             max_comp = wp.max(sec_throughput[0], wp.max(sec_throughput[1], sec_throughput[2]))
-            rr_prob = wp.clamp(wp.max(max_comp, 0.05), 0.05, 0.99)
+            # Keep more low-throughput diffuse paths alive. The reciprocal
+            # survival weight then amplifies rare bright paths less.
+            survival = wp.sqrt(wp.max(0.0, max_comp)) if reuse else max_comp
+            rr_prob = wp.clamp(survival, 0.05, 0.99)
             rng = _pcg_advance(rng)
             if _pcg_rand01(rng) > rr_prob:
                 break

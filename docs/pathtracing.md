@@ -81,10 +81,23 @@ show stale lighting for a frame when geometry or lights move. Call
 96 bytes per internal render pixel for the two history buffers. Leave it
 disabled for reference renders.
 
+In deep interiors, start with `PathTracer(restir_gi=True, max_bounces=10)`
+and try 14 if the result still looks underlit. The default budget of four
+can truncate paths before they reach a small opening. Russian roulette
+ends some paths early, so a higher limit only costs work on surviving
+paths. The final ray can still reach the environment or an analytic light
+without shading another surface. To adjust the budget interactively,
+construct with the highest depth you want and call
+`api.set_ray_budget(max_bounces=10)` to lower it.
+
+For camera adaptation, call `api.configure_auto_exposure(True)`. Leave
+exposure fixed when comparing lighting across different bounce limits.
+
 Compare still and moving camera frames in the indirect skylight scene with
 `python examples/example_restir_gi.py --output sky`. Add `--lamp --output lit`
 for a warm sphere light, or use `--mode dlaa` or `--mode none` to compare
-native resolution reconstruction or raw sampling.
+native resolution reconstruction or raw sampling. Both samplers use ten
+bounces in this example. Set `--max-bounces` to compare other depths.
 
 ## DLSS Ray Reconstruction
 

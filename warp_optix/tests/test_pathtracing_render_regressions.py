@@ -173,7 +173,8 @@ def test_restir_gi_reduces_variance_and_preserves_guides():
         pytest.skip("CUDA device unavailable")
 
     def render(enabled):
-        api = PathTracer(160, 96, denoiser="none", restir_gi=enabled, enable_set=False)
+        # Isolate history reuse from the different roulette probabilities on diffuse paths.
+        api = PathTracer(160, 96, denoiser="none", restir_gi=enabled, enable_set=False, russian_roulette_start_bounce=5)
         try:
             api.initialize()
             wall = api.create_diffuse_material((0.7, 0.6, 0.5))
@@ -207,3 +208,54 @@ def test_restir_gi_reduces_variance_and_preserves_guides():
     np.testing.assert_allclose(reused[[0, -1]], baseline[[0, -1]], atol=2e-5)
     assert reused.mean() == pytest.approx(baseline.mean(), rel=0.03)
     assert reused[1:-1].var(axis=0).mean() < 0.9 * baseline[1:-1].var(axis=0).mean()
+
+
+def test_last_bounce_includes_bsdf_sampled_sky():
+    """A Lambertian plane under uniform sky has the same radiance at every depth."""
+    api = _new_gpu_api(width=128, height=96)
+    try:
+        color = (0.8, 0.6, 0.4)
+        material = api.create_pbr_material(color, roughness=1.0, metallic=0.0, specular=0.0, base_color_scale=1.0)
+        api.add_box((-5, -5, -1), (5, 5, 0), material)
+        api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+        api.build_scene()
+        api.set_environment_color((1, 1, 1))
+        for depth in (1, 4):
+            api.set_ray_budget(max_bounces=depth)
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            rgb = api._viewer._color_buffer.numpy()[..., :3]
+            np.testing.assert_allclose(rgb.mean(axis=(0, 1)), color, rtol=0.03)
+    finally:
+        api.close()
+
+
+def test_long_diffuse_paths_preserve_energy_with_roulette():
+    """Compare stochastic termination against tracing every bounce in a diffuse enclosure."""
+    if not wp.is_cuda_available():
+        pytest.skip("CUDA device unavailable")
+    api = PathTracer(128, 80, denoiser="none", restir_gi=True, enable_set=False, max_bounces=10)
+    try:
+        api.initialize()
+        wall = api.create_diffuse_material((0.75, 0.75, 0.75))
+        api.add_box((-3, -2, -1), (3, 2, 0), wall)
+        api.add_box((-3, -2, 4), (3, 2, 5), wall)
+        api.add_box((-3, -3, 0), (3, -2, 4), wall)
+        api.add_box((-4, -2, 0), (-3, 2, 4), wall)
+        api.add_box((3, -2, 0), (4, 2, 4), wall)
+        api.set_camera_look_at((0, 0, 3), (0, 0, 0))
+        api.build_scene()
+        api.set_environment_color((1, 1, 1))
+
+        def energy(start):
+            api.set_ray_budget(russian_roulette_start_bounce=start, samples_per_frame=16)
+            api.reset_temporal_history()
+            api.render_frame()
+            wp.synchronize_stream(api.render_stream)
+            return api._viewer._accum_buffer.numpy()[..., :3].mean()
+
+        reference = energy(11)
+        assert reference > 0.05
+        assert energy(3) == pytest.approx(reference, rel=0.03)
+    finally:
+        api.close()

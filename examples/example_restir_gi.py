@@ -41,6 +41,7 @@ def main():
     parser.add_argument("--lamp", action="store_true")
     parser.add_argument("--mode", choices=["none", "dlaa", "balanced"], default="balanced")
     parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--max-bounces", type=int, default=10, help="Path depth budget for both samplers")
     parser.add_argument("--output", type=Path, default=Path("."))
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -52,6 +53,7 @@ def main():
             denoiser="none" if args.mode == "none" else "dlss",
             dlss_quality="balanced" if args.mode == "none" else args.mode,
             restir_gi=enabled,
+            max_bounces=args.max_bounces,
             enable_set=False,
             backface_culling=False,
         )
