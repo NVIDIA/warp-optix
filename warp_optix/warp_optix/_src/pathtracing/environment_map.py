@@ -303,11 +303,14 @@ class EnvironmentMap:
 
         # Each texel's importance is its solid angle times max(R,G,B): the energy it emits.
         # The average CIE luminance drives tonemapping.
-        rgb = pixels_rgba[..., :3].astype(np.float64)
+        # Non-finite or negative texels (common in HDR captures) would poison the alias
+        # table and the PDF, and they are not valid radiance anyway.
+        rgb = np.maximum(np.nan_to_num(pixels_rgba[..., :3].astype(np.float64), nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+        pixels_rgba[..., :3] = rgb
         cos_theta = np.cos(np.arange(h + 1) * (np.pi / h))
         area = (cos_theta[:-1] - cos_theta[1:]) * (2.0 * np.pi / w)
         max_component = rgb.max(axis=-1)
-        importance_data = (area[:, None] * np.maximum(max_component, 0.0)).reshape(-1)
+        importance_data = (area[:, None] * max_component).reshape(-1)
         self.average = float((rgb @ np.array([0.2126, 0.7152, 0.0722])).sum()) / size
 
         self.integral = float(np.sum(importance_data))
