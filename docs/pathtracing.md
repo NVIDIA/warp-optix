@@ -128,7 +128,10 @@ to compare both samplers with a glazed skylight.
 
 Keep `direct_light_samples=1` for real time. Higher values sample the sky and
 analytic light set more often at each surface hit. They cost extra shadow rays
-and can help when several small lamps dominate the noise.
+and can help when several small lamps dominate the noise. With ReSTIR GI off,
+the renderer specializes the default one-sample lighting loop. Switching between
+one and multiple direct light samples can compile a second OptiX pipeline on
+first use. The renderer caches both pipelines until you close it.
 
 ## DLSS Ray Reconstruction
 

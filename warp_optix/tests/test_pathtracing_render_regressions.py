@@ -336,7 +336,13 @@ def test_direct_light_samples_preserve_energy_and_reduce_noise():
             return np.stack(frames)
 
         one = sample(1)
+        first_pipeline = api.viewer._pipeline
         four = sample(4)
+        assert api.viewer._pipeline is not first_pipeline
+        # Replay the same random sequence after switching back to the cached pipeline.
+        api.viewer.sample_index = 0
+        np.testing.assert_array_equal(sample(1), one)
+        assert api.viewer._pipeline is first_pipeline
         assert four.mean() == pytest.approx(one.mean(), rel=0.03)
         assert four.var(axis=0).mean() < 0.4 * one.var(axis=0).mean()
     finally:

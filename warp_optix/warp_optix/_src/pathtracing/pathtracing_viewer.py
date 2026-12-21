@@ -236,6 +236,7 @@ class Renderer:
         # OptiX state (initialized in build())
         self._device = None
         self._pipeline = None
+        self._pipelines = {}
 
         # Scene
         self._scene = None
@@ -460,7 +461,11 @@ class Renderer:
         russian_roulette_start_bounce: int | None = None,
         samples_per_frame: int | None = None,
     ) -> None:
-        """Adjust runtime ray budgets without rebuilding the OptiX pipeline."""
+        """Adjust runtime ray budgets without rebuilding the scene.
+
+        With ReSTIR GI off, switching between one and multiple direct light
+        samples can compile a second pipeline on first use. Both are cached.
+        """
         if max_bounces is not None:
             value = int(max_bounces)
             if value < 1 or value > self._pipeline_max_bounces:
@@ -650,7 +655,7 @@ class Renderer:
             self._reset_launch_params()
             self._init_denoiser()
 
-            self._create_pipeline()
+            self._select_pipeline()
 
             logger.info("OptiX path tracing viewer build complete.")
         except BaseException:
@@ -778,21 +783,30 @@ class Renderer:
                 stream=self._render_stream,
             )
 
-    def _create_pipeline(self):
-        """Create the OptiX pipeline with primary and shadow/visibility ray types.
+    def _select_pipeline(self):
+        """Select the OptiX pipeline for the current lighting budget.
 
         The scene takes each geometry's instance SBT offset from the same
         ``pwk.SBT`` layout. Bounces iterate in raygen, so hit and miss programs
         never trace recursively.
         """
+        # Cache both variants lazily so changing the ray budget never
+        # invalidates a pipeline still in use by an asynchronous launch.
+        raygen = (
+            pwk.single_sample_raygen if not self.restir_gi and self.direct_light_samples == 1 else pwk.primary_raygen
+        )
+        if raygen in self._pipelines:
+            self._pipeline = self._pipelines[raygen]
+            return
         self._pipeline = wo.Pipeline(
-            pwk.primary_raygen,
+            raygen,
             sbt=pwk.SBT,
             payload_words=19,
             graph_flags=wo.TraversableGraphFlags.ALLOW_SINGLE_LEVEL_INSTANCING,
             module_options={"fast_math": True},
             device=self._device,
         )
+        self._pipelines[raygen] = self._pipeline
 
     @staticmethod
     def _halton(index: int, base: int) -> float:
@@ -1223,6 +1237,7 @@ class Renderer:
             if self.denoiser_error:
                 logger.warning("Denoiser fallback: %s", self.denoiser_error)
             self._denoiser_status_reported = True
+        self._select_pipeline()
         self._update_device_camera()
 
         camera = self._camera_matrices()
@@ -1287,8 +1302,9 @@ class Renderer:
         self._destroy_denoisers()
         # Close explicitly rather than relying on refcounting: other objects
         # (e.g. a UsdScene handle held by the caller) may still reference the scene.
-        if self._pipeline is not None:
-            self._pipeline.close()
+        for pipeline in self._pipelines.values():
+            pipeline.close()
+        self._pipelines.clear()
         if self._scene is not None:
             self._scene.close()
         self._device = None
