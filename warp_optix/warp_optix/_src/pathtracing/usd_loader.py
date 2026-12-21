@@ -493,6 +493,8 @@ def _decode_packed_orm(spec: tuple, max_size: int | None = None) -> np.ndarray:
         metal_constant,
         rough_influence,
         metal_influence,
+        rough_channel,
+        metal_channel,
     ) = spec
 
     def decode(source):
@@ -507,7 +509,7 @@ def _decode_packed_orm(spec: tuple, max_size: int | None = None) -> np.ndarray:
     reference = rough if rough is not None else metal
     height, width = reference.shape[:2]
 
-    def channel_or_constant(image, value):
+    def channel_or_constant(image, value, channel):
         if image is None:
             return np.full((height, width), value, dtype=np.float32)
         if image.shape[:2] != (height, width):
@@ -517,10 +519,10 @@ def _decode_packed_orm(spec: tuple, max_size: int | None = None) -> np.ndarray:
                 Image.fromarray(image, mode="RGBA").resize((width, height), Image.Resampling.LANCZOS),
                 dtype=np.uint8,
             )
-        return image[..., 0].astype(np.float32) * (1.0 / 255.0)
+        return image[..., channel].astype(np.float32) * (1.0 / 255.0)
 
-    rough_source = channel_or_constant(rough, rough_constant)
-    metal_source = channel_or_constant(metal, metal_constant)
+    rough_source = channel_or_constant(rough, rough_constant, rough_channel)
+    metal_source = channel_or_constant(metal, metal_constant, metal_channel)
     roughness = rough_constant * (1.0 - rough_influence) + rough_source * rough_influence
     metallic = metal_constant * (1.0 - metal_influence) + metal_source * metal_influence
     packed = np.full((height, width, 4), 255, dtype=np.uint8)
@@ -599,9 +601,18 @@ def _decode_packed_base_opacity(spec: tuple, max_size: int | None = None) -> np.
     return np.ascontiguousarray(packed, dtype=np.uint8)
 
 
-def _fit_textures_to_budget(textures: list[np.ndarray], max_bytes: int | None = None) -> list[np.ndarray]:
-    """Proportionally downscale mipmapped RGBA textures to a GPU-memory budget."""
-    total_bytes = sum(texture.nbytes for texture in textures)
+def _fit_textures_to_budget(
+    textures: list[np.ndarray],
+    max_bytes: int | None = None,
+    srgb_indices: set[int] | None = None,
+) -> list[np.ndarray]:
+    """Proportionally downscale mipmapped RGBA textures to a GPU-memory budget.
+
+    Textures listed in ``srgb_indices`` are uploaded as 16-bit linear RGBA and
+    therefore count twice.
+    """
+    srgb_indices = srgb_indices or set()
+    total_bytes = sum(texture.nbytes * (2 if i in srgb_indices else 1) for i, texture in enumerate(textures))
     gpu_bytes = math.ceil(total_bytes * _MIP_CHAIN_MEMORY_FACTOR)
     if max_bytes is None:
         try:
@@ -624,7 +635,7 @@ def _fit_textures_to_budget(textures: list[np.ndarray], max_bytes: int | None = 
 
     from PIL import Image  # noqa: PLC0415
 
-    # Pixel storage is RGBA8, so reducing both dimensions by this scale reduces
+    # Reducing both dimensions by this scale reduces
     # aggregate memory quadratically. A complete 2D mip chain adds at most one
     # third. Leave rounding headroom for small images.
     scale = min(1.0, (max_bytes / gpu_bytes) ** 0.5 * 0.99)
@@ -639,7 +650,7 @@ def _fit_textures_to_budget(textures: list[np.ndarray], max_bytes: int | None = 
         image = Image.fromarray(texture, mode="RGBA").resize((target_width, target_height), Image.Resampling.LANCZOS)
         resized.append(np.ascontiguousarray(image, dtype=np.uint8))
 
-    resized_bytes = sum(texture.nbytes for texture in resized)
+    resized_bytes = sum(texture.nbytes * (2 if i in srgb_indices else 1) for i, texture in enumerate(resized))
     resized_gpu_bytes = math.ceil(resized_bytes * _MIP_CHAIN_MEMORY_FACTOR)
     logger.warning(
         "USD textures exceeded the %.2f GiB GPU budget; downscaled %d textures from %.2f GiB to %.2f GiB including mipmaps",
@@ -664,6 +675,19 @@ def _preview_texture(shader_input) -> Path | None:
     source_shader = source[0]
     file_input = source_shader.GetInput("file")
     return _asset_path(file_input.Get(), file_input.GetAttr()) if file_input else None
+
+
+def _preview_texture_channel(shader_input) -> int:
+    """Return the RGBA channel a UsdUVTexture output (r/g/b/a) feeds into a scalar input."""
+    if not shader_input:
+        return 0
+    try:
+        source = shader_input.GetConnectedSource()
+    except Exception:
+        return 0
+    if not source or not source[0]:
+        return 0
+    return {"r": 0, "g": 1, "b": 2, "a": 3}.get(str(source[1]), 0)
 
 
 def _material_to_pbr(
@@ -761,6 +785,8 @@ def _material_to_pbr(
                 metallic,
                 1.0,
                 1.0,
+                roughness_channel=_preview_texture_channel(shader.GetInput("roughness")) if shader else 0,
+                metallic_channel=_preview_texture_channel(shader.GetInput("metallic")) if shader else 0,
             )
         has_orm = orm_index >= 0
         orm_texture = {"index": orm_index, "texCoord": 0}
@@ -1296,6 +1322,8 @@ def load_scene_from_usd(
         metallic_constant: float,
         roughness_influence: float,
         metallic_influence: float,
+        roughness_channel: int = 0,
+        metallic_channel: int = 0,
     ) -> int:
         roughness_path = resolve_texture(roughness_path)
         metallic_path = resolve_texture(metallic_path)
@@ -1309,6 +1337,8 @@ def load_scene_from_usd(
             float(metallic_constant),
             float(roughness_influence),
             float(metallic_influence),
+            int(roughness_channel),
+            int(metallic_channel),
         )
         if key not in packed_orm_paths:
             packed_orm_paths[key] = schedule_texture(key)
@@ -1599,6 +1629,7 @@ def load_scene_from_usd(
     textures = _fit_textures_to_budget(
         textures,
         max_bytes=max_texture_memory_bytes,
+        srgb_indices=srgb_textures,
     )
     scene.set_gltf_textures(textures, srgb_texture_indices=srgb_textures)
     logger.info(

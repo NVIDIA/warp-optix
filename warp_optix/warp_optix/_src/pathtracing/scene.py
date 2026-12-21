@@ -32,7 +32,7 @@ import warp as wp
 import warp_optix as wo
 
 from . import pathtracing_warp_kernels as pwk
-from .color_utils import srgb_to_linear_u8
+from .color_utils import srgb_to_linear_u16
 from .materials import ALPHA_OPAQUE, MaterialManager
 
 logger = logging.getLogger(__name__)
@@ -858,7 +858,10 @@ class Scene:
         append: bool = False,
     ):
         """
-        Set glTF texture list as normalized RGBA8 images.
+        Set glTF texture list as normalized RGBA images.
+
+        Data textures are stored as RGBA8. Color (sRGB) textures are decoded to
+        linear RGBA16 so dark values keep their precision.
 
         Args:
             textures: RGBA uint8 textures, or float textures in normalized [0,1] space.
@@ -875,8 +878,9 @@ class Scene:
             else:
                 tex_u8 = np.clip(np.asarray(tex) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
             if tex_idx in srgb_indices:
-                tex_u8 = tex_u8.copy()
-                tex_u8[..., :3] = srgb_to_linear_u8(tex_u8[..., :3])
+                tex_u16 = tex_u8.astype(np.uint16) * np.uint16(257)
+                tex_u16[..., :3] = srgb_to_linear_u16(tex_u8[..., :3])
+                return tex_u16
             return tex_u8
 
         workers = _texture_worker_count(len(textures))
